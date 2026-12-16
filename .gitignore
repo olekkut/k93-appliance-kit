@@ -1,0 +1,8 @@
+build/
+*.o
+*.a
+*.deb
+K93APPLIANCEKIT_BRIEF.md
+__pycache__/
+*.pyc
+.DS_Store

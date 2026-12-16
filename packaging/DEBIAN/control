@@ -1,0 +1,10 @@
+Package: org.olekkut.k93kitdemo
+Name: K93KitDemo
+Version: 1.0.0
+Architecture: iphoneos-arm
+Description: Reference showcase and live silicon self-test app for K93ApplianceKit v1.0.0 on Apple iPad 2 (iOS 8.4.1, armv7). Demonstrates zero-FBO 60-FPS specular glass shell, 12x8 integer-aligned dashboard widgets, CoreText Markdown rendering over md4c, 60-FPS OpenGL ES 2.0 libvterm terminal with glyph atlas and keyboard accessory bar, VideoToolbox H.264 hardware pipeline, Mbed TLS 3.6.8 TLS 1.3 and updatable Mozilla CA bundle, and 3-tier Jetsam memory coordinator.
+Maintainer: olekkut <74899889+olekkut@users.noreply.github.com>
+Author: olekkut <74899889+olekkut@users.noreply.github.com>
+Section: Utilities
+Priority: optional
+Depends: firmware (>= 8.0)
