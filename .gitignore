@@ -6,3 +6,5 @@ K93APPLIANCEKIT_BRIEF.md
 __pycache__/
 *.pyc
 .DS_Store
+*.swp
+*.swo

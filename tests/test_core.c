@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "K93ApplianceKit.h"
 #include "core/K93RingBuffer.h"
 #include "core/K93JSON.h"
 
@@ -283,6 +284,11 @@ static void test_json_and_rpc(void) {
 }
 
 int main(void) {
+    CHECK(K93_APPLIANCE_KIT_VERSION_MAJOR == 2 &&
+          K93_APPLIANCE_KIT_VERSION_MINOR == 0 &&
+          K93_APPLIANCE_KIT_VERSION_PATCH == 0 &&
+          strcmp(K93_APPLIANCE_KIT_VERSION_STRING, "2.0.0") == 0,
+          "K93ApplianceKit umbrella header version == 2.0.0");
     test_byte_ring();
     test_frame_ring();
     test_json_and_rpc();

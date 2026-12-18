@@ -740,22 +740,24 @@ didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer
        fromConnection:(AVCaptureConnection *)connection {
     (void)captureOutput;
     (void)connection;
-    if (!self.running || !sampleBuffer) {
-        return;
-    }
-    CVImageBufferRef pixelBuf = CMSampleBufferGetImageBuffer(sampleBuffer);
-    if (!pixelBuf) {
-        return;
-    }
-    CMTime pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer);
-    uint64_t ptsUs = 0u;
-    if (CMTIME_IS_NUMERIC(pts) && pts.timescale > 0) {
-        double secs = CMTimeGetSeconds(pts);
-        if (secs > 0.0) {
-            ptsUs = (uint64_t)(secs * 1000000.0);
+    @autoreleasepool {
+        if (!self.running || !sampleBuffer) {
+            return;
         }
+        CVImageBufferRef pixelBuf = CMSampleBufferGetImageBuffer(sampleBuffer);
+        if (!pixelBuf) {
+            return;
+        }
+        CMTime pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer);
+        uint64_t ptsUs = 0u;
+        if (CMTIME_IS_NUMERIC(pts) && pts.timescale > 0) {
+            double secs = CMTimeGetSeconds(pts);
+            if (secs > 0.0) {
+                ptsUs = (uint64_t)(secs * 1000000.0);
+            }
+        }
+        [self encodePixelBuffer:pixelBuf ptsUs:ptsUs forceKeyframe:NO error:NULL];
     }
-    [self encodePixelBuffer:pixelBuf ptsUs:ptsUs forceKeyframe:NO error:NULL];
 }
 
 - (void)dealloc {
@@ -773,9 +775,11 @@ static void k93CompressionOutputCallback(void *outputCallbackRefCon,
                                          CMSampleBufferRef sampleBuffer) {
     (void)sourceFrameRefCon;
     (void)infoFlags;
-    K93H264EncoderCallbackBox *box = (__bridge K93H264EncoderCallbackBox *)outputCallbackRefCon;
-    K93H264Encoder *encoder = box ? box.encoder : nil;
-    if (encoder) {
-        [encoder handleEncodedSampleBuffer:sampleBuffer status:status];
+    @autoreleasepool {
+        K93H264EncoderCallbackBox *box = (__bridge K93H264EncoderCallbackBox *)outputCallbackRefCon;
+        K93H264Encoder *encoder = box ? box.encoder : nil;
+        if (encoder) {
+            [encoder handleEncodedSampleBuffer:sampleBuffer status:status];
+        }
     }
 }

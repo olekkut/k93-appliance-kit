@@ -7,6 +7,8 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
+@class K93TelemetryRecorder;
+
 FOUNDATION_EXPORT NSString * const K93NetErrorDomain;
 FOUNDATION_EXPORT NSString * const K93NetCABundleDidChangeNotification;
 FOUNDATION_EXPORT NSString * const K93NetCustomCABundleURLKey;
@@ -50,6 +52,7 @@ typedef void (^K93NetProgressBlock)(int64_t bytesReceived, int64_t expectedBytes
 @property (nonatomic, assign) BOOL allowSelfSigned; /* Default NO (fail-closed) */
 @property (nonatomic, copy, nullable) NSString *pinnedSHA256Hex;
 @property (nonatomic, copy, nullable) K93NetProgressBlock progressBlock;
+@property (nonatomic, assign) BOOL disableKeepAlive; /* Default NO (uses Keep-Alive pool when client enabled) */
 
 + (instancetype)requestWithMethod:(NSString *)method urlString:(NSString *)urlString;
 + (instancetype)getRequestWithURLString:(NSString *)urlString;
@@ -66,6 +69,67 @@ typedef void (^K93NetProgressBlock)(int64_t bytesReceived, int64_t expectedBytes
 @property (nonatomic, copy, nullable) NSString *finalURLString;
 @property (nonatomic, copy, nullable) NSString *tlsVersion;
 @property (nonatomic, copy, nullable) NSString *peerCertSHA256Hex;
+/* --- v2.0.0 connection pool, TLS resumption & stage timing metadata --- */
+@property (nonatomic, copy, nullable) NSString *tlsCipher;
+@property (nonatomic, assign) BOOL reusedConnection;
+@property (nonatomic, assign) BOOL tlsSessionResumed;
+@property (nonatomic, assign) uint32_t dnsMs;
+@property (nonatomic, assign) uint32_t tcpMs;
+@property (nonatomic, assign) uint32_t tlsMs;
+@property (nonatomic, assign) uint32_t ttfbMs;
+@property (nonatomic, assign) uint32_t totalMs;
+@end
+
+typedef NS_ENUM(NSInteger, K93NetTelemetryKind) {
+    K93NetTelemetryKindHTTP      = 0,
+    K93NetTelemetryKindDownload  = 1,
+    K93NetTelemetryKindSSE       = 2,
+    K93NetTelemetryKindWebSocket = 3,
+    K93NetTelemetryKindMQTT      = 4
+};
+
+/* Sanitized stage timing & error telemetry record (excludes query strings, auth headers, passwords). */
+@interface K93NetTelemetryEvent : NSObject
+@property (nonatomic, assign) K93NetTelemetryKind kind;
+@property (nonatomic, copy) NSString *method;
+@property (nonatomic, copy) NSString *scheme;
+@property (nonatomic, copy) NSString *host;
+@property (nonatomic, assign) uint16_t port;
+@property (nonatomic, copy) NSString *path;
+@property (nonatomic, assign) NSInteger statusCode;
+@property (nonatomic, assign) NSInteger errorCode;
+@property (nonatomic, assign) int osErrno;
+@property (nonatomic, assign) int mbedtlsError;
+@property (nonatomic, copy, nullable) NSString *errorDetail;
+@property (nonatomic, assign) uint32_t dnsMs;
+@property (nonatomic, assign) uint32_t tcpMs;
+@property (nonatomic, assign) uint32_t tlsMs;
+@property (nonatomic, assign) uint32_t ttfbMs;
+@property (nonatomic, assign) uint32_t totalMs;
+@property (nonatomic, assign) BOOL usedTLS;
+@property (nonatomic, assign) BOOL reusedConnection;
+@property (nonatomic, assign) BOOL tlsSessionResumed;
+@property (nonatomic, copy, nullable) NSString *tlsVersion;
+@property (nonatomic, copy, nullable) NSString *tlsCipher;
+@property (nonatomic, assign) int64_t bytesReceived;
+- (NSDictionary<NSString *, id> *)toJSONDictionary;
+@end
+
+@interface K93NetPoolStatistics : NSObject
+@property (nonatomic, assign) NSUInteger idleConnections;
+@property (nonatomic, assign) NSUInteger maxIdleConnections;
+@property (nonatomic, assign) NSTimeInterval idleTTLSeconds;
+@property (nonatomic, assign) uint64_t poolHits;
+@property (nonatomic, assign) uint64_t poolMisses;
+@property (nonatomic, assign) uint64_t poolReleases;
+@property (nonatomic, assign) uint64_t poolEvictions;
+@property (nonatomic, assign) uint64_t poolExpirations;
+@property (nonatomic, assign) uint64_t poolStaleEvictions;
+@property (nonatomic, assign) NSUInteger cachedTLSSessions;
+@property (nonatomic, assign) uint64_t tlsSessionHits;
+@property (nonatomic, assign) uint64_t tlsSessionMisses;
+@property (nonatomic, assign) uint64_t tlsSessionStores;
+- (NSDictionary<NSString *, id> *)toJSONDictionary;
 @end
 
 @interface K93NetSSEEvent : NSObject
@@ -115,10 +179,19 @@ typedef void (^K93NetDownloadCompletionBlock)(BOOL success, NSInteger statusCode
 typedef void (^K93NetSSEEventBlock)(K93NetSSEEvent *event);
 typedef void (^K93NetSSECompletionBlock)(NSError * _Nullable error);
 typedef void (^K93CABundleUpdateCompletionBlock)(BOOL success, NSInteger certCount, NSError * _Nullable error);
+typedef void (^K93NetTelemetryHandlerBlock)(K93NetTelemetryEvent *event);
 
 @interface K93NetClient : NSObject
 
 @property (atomic, copy) NSString *userAgent;
+
+/* --- v2.0.0 HTTP/1.1 Keep-Alive Pool, TLS Resumption & Stage Telemetry --- */
+@property (atomic, assign) BOOL keepAliveEnabled;                 /* Default YES */
+@property (atomic, assign) NSUInteger maxIdleConnections;         /* Default 6 (0 disables pool) */
+@property (atomic, assign) NSTimeInterval idleConnectionTTLSeconds;/* Default 30.0s */
+@property (atomic, assign) BOOL sessionResumptionEnabled;         /* Default YES */
+@property (atomic, copy, nullable) K93NetTelemetryHandlerBlock telemetryHandler;
+@property (atomic, weak, nullable) K93TelemetryRecorder *telemetryRecorder;
 
 + (instancetype)sharedClient;
 
@@ -156,7 +229,14 @@ typedef void (^K93CABundleUpdateCompletionBlock)(BOOL success, NSInteger certCou
 - (void)updateCABundleFromURL:(nullable NSString *)urlString
                    completion:(K93CABundleUpdateCompletionBlock)completion;
 
-/* Async HTTP/HTTPS request (GET/POST/PUT/DELETE, redirect cap, custom headers, gzip, progress). */
+/* Connection pool & TLS session cache management (also drained automatically on memory warnings & CA reload). */
+- (NSUInteger)drainConnectionPool;
+- (NSUInteger)pruneExpiredConnections;
+- (void)clearTLSSessionCache;
+- (K93NetPoolStatistics *)poolStatistics;
+- (void)attachTelemetryRecorder:(nullable K93TelemetryRecorder *)recorder;
+
+/* Async HTTP/HTTPS request (GET/POST/PUT/DELETE, Keep-Alive pool, TLS resumption, redirect cap, gzip, progress). */
 - (K93NetTask *)request:(K93NetRequest *)request
              completion:(K93NetCompletionBlock)completion;
 

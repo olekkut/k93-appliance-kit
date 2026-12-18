@@ -47,14 +47,38 @@ NS_ASSUME_NONNULL_BEGIN
 
 @end
 
+/*
+ * K93DemoWorkspaceViewController (v2.0.0 Showcase)
+ * Hosts K93SplitViewController combining:
+ *   - Master pane: Live Bonjour/mDNS LAN Discovery (K93LANDiscovery)
+ *   - Detail pane: Declarative K93SettingsFormViewController + K93SecretStore
+ */
+@interface K93DemoWorkspaceViewController : UIViewController
+
+@property (nonatomic, strong, readonly) K93SplitViewController *splitViewController;
+@property (nonatomic, strong, readonly) K93SettingsFormViewController *settingsFormVC;
+@property (nonatomic, strong, readonly) K93LANDiscovery *lanDiscovery;
+@property (nonatomic, assign) CGFloat topContentInset;
+@property (nonatomic, strong) K93Theme *theme;
+
+- (instancetype)initWithTheme:(nullable K93Theme *)theme;
+- (void)applyTheme:(K93Theme *)theme;
+- (void)seedDemoLANServices;
+
+@end
+
 @interface K93KitDemoShell : K93ApplianceShellViewController
 
 @property (nonatomic, strong, readonly) K93DemoDashboardViewController *dashboardVC;
 @property (nonatomic, strong, readonly) K93DemoMarkdownViewController *markdownVC;
 @property (nonatomic, strong, readonly) K93DemoGPUTermViewController *gpuTermVC;
+@property (nonatomic, strong, readonly) K93DemoWorkspaceViewController *workspaceVC;
+@property (nonatomic, strong, readonly) K93TelemetryInspectorViewController *telemetryVC;
 @property (nonatomic, strong, readonly) K93DiagnosticsViewController *diagnosticsVC;
+@property (nonatomic, strong, readonly, nullable) K93ShortcutHUDView *shortcutHUD;
 
 - (instancetype)initWithTheme:(nullable K93Theme *)theme;
+- (void)toggleShortcutHUD;
 
 /* Runs a real VideoToolbox H.264 encode -> decode loopback and returns summary string. */
 + (BOOL)runVideoToolboxLoopbackSummary:(NSString * _Nullable * _Nullable)outSummary;

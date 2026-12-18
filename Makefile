@@ -1,4 +1,4 @@
-# K93ApplianceKit v1.0.0 - Top-Level Build, Verification & Packaging Makefile
+# K93ApplianceKit v2.0.0 - Top-Level Build, Verification & Packaging Makefile
 # Target: Apple iPad 2 (iPad2,4, armv7, iOS 8.4.1)
 
 K93_KIT_DIR          := $(CURDIR)
@@ -6,6 +6,9 @@ K93_KIT_DEFS_ONLY    := 1
 
 # Enable all kit modules for full SDK static archive & K93KitDemo showcase
 K93_USE_MBEDTLS      ?= 1
+K93_USE_TELEMETRY    := 1
+K93_USE_SECRET_STORE := 1
+K93_USE_DISCOVERY    := 1
 K93_USE_GLES2        := 1
 K93_USE_VIDEOTOOLBOX := 1
 K93_USE_AUDIO_MIDI   := 1
@@ -23,16 +26,24 @@ MOD_DIR              := $(BUILD_DIR)/modules
 THIRD_PARTY_LIB      := $(BUILD_DIR)/libK93ThirdParty.a
 KIT_LIB              := $(BUILD_DIR)/libK93ApplianceKit.a
 
+# Core modular archives (consumed by make/k93kit.mk and downstream apps)
 MOD_BASE_LIB         := $(MOD_DIR)/libK93KitBase.a
 MOD_GLES2_LIB        := $(MOD_DIR)/libK93KitGLES2.a
 MOD_VTERM_LIB        := $(MOD_DIR)/libK93KitVTerm.a
 MOD_VIDEO_LIB        := $(MOD_DIR)/libK93KitVideo.a
 MOD_AUDIO_LIB        := $(MOD_DIR)/libK93KitAudio.a
-ALL_MOD_LIBS         := $(MOD_BASE_LIB) $(MOD_GLES2_LIB) $(MOD_VTERM_LIB) $(MOD_VIDEO_LIB) $(MOD_AUDIO_LIB)
+
+# Standalone v2.0.0 feature slice archives (for selective linking without full Base)
+MOD_TELEMETRY_LIB    := $(MOD_DIR)/libK93KitTelemetry.a
+MOD_DISCOVERY_LIB    := $(MOD_DIR)/libK93KitDiscovery.a
+MOD_SECRETS_LIB      := $(MOD_DIR)/libK93KitSecrets.a
+
+ALL_MOD_LIBS         := $(MOD_BASE_LIB) $(MOD_GLES2_LIB) $(MOD_VTERM_LIB) $(MOD_VIDEO_LIB) $(MOD_AUDIO_LIB) \
+                        $(MOD_TELEMETRY_LIB) $(MOD_DISCOVERY_LIB) $(MOD_SECRETS_LIB)
 
 DEMO_APP_NAME        := K93KitDemo
 DEMO_APP_PKG         := org.olekkut.k93kitdemo
-DEMO_APP_VERSION     := 1.0.0
+DEMO_APP_VERSION     := 2.0.0
 DEMO_BUNDLE          := $(BUILD_DIR)/$(DEMO_APP_NAME).app
 DEMO_BIN             := $(DEMO_BUNDLE)/$(DEMO_APP_NAME)
 DEB_STAGE            := $(BUILD_DIR)/deb-stage
@@ -74,6 +85,15 @@ KIT_VIDEO_OBJS       := $(patsubst %.c,$(OBJ_DIR)/%.o,$(KIT_VIDEO_C_SRCS)) \
 KIT_AUDIO_OBJS       := $(patsubst %.c,$(OBJ_DIR)/%.o,$(KIT_AUDIO_C_SRCS)) \
                         $(patsubst %.m,$(OBJ_DIR)/%.o,$(KIT_AUDIO_M_SRCS))
 
+# Standalone v2.0.0 feature slice convenience archives (subsets of KIT_BASE_OBJS for
+# non-(-ObjC) selective linking; do NOT combine with libK93KitBase.a under -ObjC)
+KIT_TELEMETRY_OBJS   := $(patsubst %.c,$(OBJ_DIR)/%.o,$(wildcard src/core/K93TelemetryCore.c)) \
+                        $(patsubst %.m,$(OBJ_DIR)/%.o,$(wildcard src/runtime/K93TelemetryRecorder.m src/ui/K93TelemetryInspectorViewController.m))
+KIT_DISCOVERY_OBJS   := $(patsubst %.c,$(OBJ_DIR)/%.o,$(wildcard src/net/K93UDPSocket.c)) \
+                        $(patsubst %.m,$(OBJ_DIR)/%.o,$(wildcard src/net/K93LANDiscovery.m))
+KIT_SECRETS_OBJS     := $(patsubst %.c,$(OBJ_DIR)/%.o,$(wildcard src/core/K93Crypto.c)) \
+                        $(patsubst %.m,$(OBJ_DIR)/%.o,$(wildcard src/runtime/K93SecretStore.m))
+
 KIT_ALL_OBJS         := $(KIT_BASE_OBJS) $(KIT_GLES2_OBJS) $(KIT_VTERM_OBJS) $(KIT_VIDEO_OBJS) $(KIT_AUDIO_OBJS)
 
 # --- Demo App Sources & Resources ---
@@ -90,7 +110,7 @@ DEMO_FONT_LICS       := $(wildcard resources/fonts/*.txt)
 DEMO_BUNDLE_FONT_LICS := $(patsubst resources/fonts/%,$(DEMO_BUNDLE)/fonts/%,$(DEMO_FONT_LICS))
 DEMO_BUNDLE_PLIST    := $(DEMO_BUNDLE)/Info.plist
 
-.PHONY: all check-sdk libs kit demo deb test gates scaffold-test clean
+.PHONY: all check-sdk libs kit demo deb test gates scaffold-test sysroot-status sysroot-smoke hil-verify clean
 
 all: demo
 
@@ -103,6 +123,8 @@ check-sdk:
 		(echo "ERROR: Darwin ar not found at $(K93_AR_BIN)"; exit 1)
 	@test -x "$(K93_RANLIB_BIN)" || \
 		(echo "ERROR: Darwin ranlib not found at $(K93_RANLIB_BIN)"; exit 1)
+	@test -x "$(LEGACY_KIT)/ldid" || \
+		(echo "ERROR: ldid ad-hoc signer not found at $(LEGACY_KIT)/ldid"; exit 1)
 ifeq ($(K93_USE_MBEDTLS),1)
 	@test -f "$(MBEDTLS_DIR)/lib/libmbedtls.a" || \
 		(echo "ERROR: Mbed TLS armv7 static library not found at $(MBEDTLS_DIR)/lib/libmbedtls.a"; exit 1)
@@ -126,22 +148,24 @@ $(THIRD_PARTY_LIB): $(TP_ALL_OBJS)
 
 libs: check-sdk $(THIRD_PARTY_LIB)
 
-# --- Strict Kit & Demo Compilation (-Os -Wall -Wextra -Werror) ---
+# --- Strict Kit & Demo Compilation (-Os -Wall -Wextra -Werror, with header deps) ---
 $(OBJ_DIR)/src/%.o: src/%.c
 	@mkdir -p $(dir $@)
-	$(K93_FLOCK) $(K93_CC) $(K93_C_CFLAGS) $(K93_INCLUDES) -c -o $@ $<
+	$(K93_FLOCK) $(K93_CC) $(K93_C_CFLAGS) $(K93_INCLUDES) -MMD -MP -c -o $@ $<
 
 $(OBJ_DIR)/src/%.o: src/%.m
 	@mkdir -p $(dir $@)
-	$(K93_FLOCK) $(K93_CC) $(K93_OBJC_CFLAGS) $(K93_INCLUDES) -c -o $@ $<
+	$(K93_FLOCK) $(K93_CC) $(K93_OBJC_CFLAGS) $(K93_INCLUDES) -MMD -MP -c -o $@ $<
 
 $(OBJ_DIR)/demo/%.o: demo/%.c
 	@mkdir -p $(dir $@)
-	$(K93_FLOCK) $(K93_CC) $(K93_C_CFLAGS) $(K93_INCLUDES) -Idemo -c -o $@ $<
+	$(K93_FLOCK) $(K93_CC) $(K93_C_CFLAGS) $(K93_INCLUDES) -Idemo -MMD -MP -c -o $@ $<
 
 $(OBJ_DIR)/demo/%.o: demo/%.m
 	@mkdir -p $(dir $@)
-	$(K93_FLOCK) $(K93_CC) $(K93_OBJC_CFLAGS) $(K93_INCLUDES) -Idemo -c -o $@ $<
+	$(K93_FLOCK) $(K93_CC) $(K93_OBJC_CFLAGS) $(K93_INCLUDES) -Idemo -MMD -MP -c -o $@ $<
+
+-include $(KIT_ALL_OBJS:.o=.d) $(DEMO_OBJS:.o=.d)
 
 define K93_ARCHIVE_RULE
 	@mkdir -p $(dir $@)
@@ -168,6 +192,15 @@ $(MOD_VIDEO_LIB): $(KIT_VIDEO_OBJS)
 	$(K93_ARCHIVE_RULE)
 
 $(MOD_AUDIO_LIB): $(KIT_AUDIO_OBJS)
+	$(K93_ARCHIVE_RULE)
+
+$(MOD_TELEMETRY_LIB): $(KIT_TELEMETRY_OBJS)
+	$(K93_ARCHIVE_RULE)
+
+$(MOD_DISCOVERY_LIB): $(KIT_DISCOVERY_OBJS)
+	$(K93_ARCHIVE_RULE)
+
+$(MOD_SECRETS_LIB): $(KIT_SECRETS_OBJS)
 	$(K93_ARCHIVE_RULE)
 
 kit: libs $(KIT_LIB) $(ALL_MOD_LIBS)
@@ -215,13 +248,13 @@ deb: demo
 	fi
 	@if [ -d "$(DEB_STAGE)/Applications/$(DEMO_APP_NAME).app/fonts" ]; then \
 		chmod 0755 "$(DEB_STAGE)/Applications/$(DEMO_APP_NAME).app/fonts"; \
-		chmod 0644 "$(DEB_STAGE)/Applications/$(DEMO_APP_NAME).app/fonts/"*; \
+		find "$(DEB_STAGE)/Applications/$(DEMO_APP_NAME).app/fonts" -type f -exec chmod 0644 {} +; \
 	fi
 	@chmod 0755 $(DEB_STAGE)/Applications/$(DEMO_APP_NAME).app/$(DEMO_APP_NAME)
 	$(K93_FLOCK) fakeroot dpkg-deb -Zgzip -b $(DEB_STAGE) $(DEB_OUT)
 	@ls -lh $(DEB_OUT)
 
-# --- Verification Targets ---
+# --- Verification, Sysroot & HIL Targets ---
 test:
 	$(K93_FLOCK) python3 tests/run_host_tests.py
 
@@ -239,11 +272,23 @@ scaffold-test: kit
 				--pkg "org.olekkut.k93smoke$$tpl" \
 				--out "$$TMPD/$$tpl" \
 				--template "$$tpl" \
+				--with-telemetry \
+				--with-secret-store \
 				--kit-dir "$(CURDIR)"; \
 			$(MAKE) -C "$$TMPD/$$tpl" K93_DEB_OUT_DIR="$$TMPD/out" deb; \
-			python3 scripts/k93_gates.py --repo "$$TMPD/$$tpl" --binary "$$TMPD/$$tpl/build/K93Smoke$${tpl}.app/K93Smoke$${tpl}"; \
+			python3 scripts/k93_gates.py --repo "$$TMPD/$$tpl" --kit-dir "$(CURDIR)" --binary "$$TMPD/$$tpl/build/K93Smoke$${tpl}.app/K93Smoke$${tpl}" --require-binary; \
 		done; \
 		echo "ALL 4 SCAFFOLD TEMPLATES BUILT AND PASSED GATES!"'
+
+sysroot-status:
+	./sysroot/scripts/verify_sysroot.sh
+	./sysroot/scripts/build_optional_libs.sh --status
+
+sysroot-smoke:
+	./sysroot/scripts/build_optional_libs.sh --smoke-test installed
+
+hil-verify: deb
+	python3 scripts/hil_verify.py --app-name $(DEMO_APP_NAME) --deb $(DEB_OUT) --max-rss-mb 25.0 $(K93_HIL_ARGS)
 
 clean:
 	rm -rf $(BUILD_DIR)

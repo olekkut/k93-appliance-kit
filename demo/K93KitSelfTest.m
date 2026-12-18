@@ -201,14 +201,14 @@ static void k93_st_rtp_cb(const uint8_t *pkt, size_t len, void *ctx) {
 }
 
 /* =========================================================================
- * Self-Test Runner (90+ Live Silicon Assertions)
+ * Self-Test Runner (120+ Live Silicon Assertions)
  * ========================================================================= */
 
 @implementation K93KitSelfTest
 
 + (int)runSelfTest {
     K93SelfTestSummary s = [self runSelfTestWithSummary];
-    return (s.failed == 0 && s.passed >= 80) ? 0 : 1;
+    return (s.failed == 0 && s.passed >= 115) ? 0 : 1;
 }
 
 + (K93SelfTestSummary)runSelfTestWithSummary {
@@ -229,9 +229,11 @@ static void k93_st_rtp_cb(const uint8_t *pkt, size_t len, void *ctx) {
     printf("=== K93ApplianceKit v%s Live Silicon Self-Test ===\n", K93_APPLIANCE_KIT_VERSION_STRING);
     fflush(stdout);
 
+    static volatile int32_t gSelfTestSeq = 0;
+    int32_t runSeq = __sync_add_and_fetch(&gSelfTestSeq, 1);
     NSFileManager *fm = [NSFileManager defaultManager];
     NSString *tmpRoot = [NSTemporaryDirectory() stringByAppendingPathComponent:
-                         [NSString stringWithFormat:@"k93kit_selftest_%d", getpid()]];
+                         [NSString stringWithFormat:@"k93kit_selftest_%d_%d", getpid(), (int)runSeq]];
     [fm createDirectoryAtPath:tmpRoot withIntermediateDirectories:YES attributes:nil error:nil];
 
     /* 1. K93MemoryCoordinator (6 assertions) */
@@ -800,6 +802,38 @@ static void k93_st_rtp_cb(const uint8_t *pkt, size_t len, void *ctx) {
         assertCheck(input.textFields.count == 1 && input.textFields[0].secureTextEntry,
                     @"Overlay.TextInputSheet_secure_field");
 
+        K93CredentialsPromptSheet *creds = [[K93CredentialsPromptSheet alloc] initWithTheme:night];
+        creds.promptTitle = @"Sign In";
+        creds.errorBannerText = @"Authentication rejected";
+        creds.showUsernameField = YES;
+        creds.initialUsername = @"operator";
+        creds.passwordPlaceholder = @"Password";
+        creds.showRememberToggle = YES;
+        creds.rememberCredentials = YES;
+        creds.confirmTitle = @"Connect";
+        creds.view.frame = host.bounds;
+        [creds.view layoutIfNeeded];
+        CGRect credsFrameNoKB = [creds targetCardFrameForContainerBounds:host.bounds keyboardOverlap:0.0f];
+        CGRect credsFrameWithKB = [creds targetCardFrameForContainerBounds:host.bounds keyboardOverlap:352.0f];
+        __block NSString *gotUser = nil;
+        __block NSString *gotPass = nil;
+        __block BOOL gotRemember = NO;
+        creds.onSubmit = ^(NSString *u, NSString *p, BOOL rem) {
+            gotUser = u;
+            gotPass = p;
+            gotRemember = rem;
+        };
+        creds.passwordTextField.text = @"pass123";
+        [creds.passwordTextField.delegate textFieldShouldReturn:creds.passwordTextField];
+        assertCheck(creds.usernameTextField != nil &&
+                    creds.passwordTextField.secureTextEntry &&
+                    CGRectGetMaxY(credsFrameWithKB) <= host.bounds.size.height - 352.0f + 1.0f &&
+                    credsFrameWithKB.origin.y < credsFrameNoKB.origin.y &&
+                    [gotUser isEqualToString:@"operator"] &&
+                    [gotPass isEqualToString:@"pass123"] &&
+                    gotRemember == YES,
+                    @"Overlay.CredentialsPromptSheet_error_banner_kb_and_submit");
+
         K93ToastView *toast = [K93ToastView showInView:host message:@"Saved" iconName:@"check" theme:night duration:1.0];
         assertCheck(toast != nil && [toast.message isEqualToString:@"Saved"], @"Overlay.ToastView_created");
         [toast dismissAnimated:NO];
@@ -857,7 +891,7 @@ static void k93_st_rtp_cb(const uint8_t *pkt, size_t len, void *ctx) {
         shell.view.frame = CGRectMake(0, 0, 1024, 768);
         [shell.view setNeedsLayout];
         [shell.view layoutIfNeeded];
-        [shell selectTabAtIndex:3];
+        [shell selectTabAtIndex:5];
         [shell.view setNeedsLayout];
         [shell.view layoutIfNeeded];
         BOOL diagInsetOk = (fabs(shell.diagnosticsVC.topContentInset - 76.0) < 0.5 &&
@@ -867,8 +901,66 @@ static void k93_st_rtp_cb(const uint8_t *pkt, size_t len, void *ctx) {
         assertCheck(diagInsetOk, @"ApplianceShell.diagnostics_76pt_and_portrait_top_inset");
         [shell selectTabAtIndex:2];
         BOOL tabOk = (shell.selectedIndex == 2 && shell.selectedViewController == shell.gpuTermVC);
+        [shell selectTabAtIndex:3];
+        BOOL workTabOk = (shell.selectedIndex == 3 && shell.selectedViewController == shell.workspaceVC);
+        [shell selectTabAtIndex:4];
+        BOOL telTabOk = (shell.selectedIndex == 4 && shell.selectedViewController == shell.telemetryVC);
         [shell selectTabAtIndex:0];
-        assertCheck(tabOk && shell.tabItems.count == 4, @"ApplianceShell.4_tabs_and_switching");
+        assertCheck(tabOk && workTabOk && telTabOk && shell.tabItems.count == 6,
+                    @"ApplianceShell.6_tabs_and_switching_v200");
+
+        /* v2.0.0 Layer 5 UI: K93DashboardGridView portrait fix, SettingsForm, SplitView & ShortcutHUD */
+        K93DashboardGridView *pgrid = [[K93DashboardGridView alloc] initWithFrame:CGRectMake(0, 0, 768, 1024) theme:day];
+        pgrid.topContentInset = 76.0f;
+        [pgrid layoutIfNeeded];
+        assertCheck(pgrid.isPortraitLayout && pgrid.effectiveGridInsets.top >= 76.0f,
+                    @"DashboardGridView.v200_portrait_top_padding_safe");
+
+        K93FormRow *fHost = [K93FormRow textRowWithKey:@"host" title:@"Host" value:@"127.0.0.1" placeholder:@"IP" keyboardType:UIKeyboardTypeURL onChange:nil];
+        fHost.required = YES;
+        K93FormRow *fTls = [K93FormRow toggleRowWithKey:@"tls" title:@"TLS" value:YES onChange:nil];
+        K93FormRow *fSec = [K93FormRow secretRowWithKey:@"tok" title:@"Token" value:@"demo" placeholder:@"Secret" onChange:nil];
+        K93FormRow *fPick = [K93FormRow pickerRowWithKey:@"mode" title:@"Mode" options:@[@"A", @"B"] selectedIndex:0 onChange:nil];
+        K93FormSection *fSection = [K93FormSection sectionWithTitle:@"Config" rows:@[fHost, fTls, fSec, fPick]];
+        K93SettingsFormViewController *formVC = [[K93SettingsFormViewController alloc] initWithSections:@[fSection] theme:day];
+        formVC.view.frame = CGRectMake(0, 0, 640, 700);
+        [formVC.view layoutIfNeeded];
+        BOOL formValid = [formVC validateAllRows];
+        [formVC setValue:@"" forKey:@"host"];
+        BOOL formRejectsEmpty = ![formVC validateAllRows] && [formVC.validationErrorKeys containsObject:@"host"];
+        [formVC setValue:@"127.0.0.1" forKey:@"host"];
+        [formVC clearValidationErrors];
+        assertCheck(formValid && formRejectsEmpty && [[formVC valueForKey:@"host"] isEqualToString:@"127.0.0.1"],
+                    @"SettingsFormViewController.declarative_rows_and_validation");
+
+        UIViewController *mVC = [[UIViewController alloc] init];
+        UIViewController *dVC = [[UIViewController alloc] init];
+        K93SplitViewController *splitVC = [[K93SplitViewController alloc] initWithMasterViewController:mVC
+                                                                                  detailViewController:dVC
+                                                                                                 theme:day];
+        splitVC.view.frame = CGRectMake(0, 0, 1024, 768);
+        [splitVC.view layoutIfNeeded];
+        BOOL splitLandOk = splitVC.isLandscapeSplit && !splitVC.isCollapsedToDrawer && (mVC.k93_splitViewController == splitVC);
+        splitVC.view.frame = CGRectMake(0, 0, 768, 1024);
+        [splitVC.view setNeedsLayout];
+        [splitVC.view layoutIfNeeded];
+        [splitVC setDrawerOpen:YES animated:NO];
+        BOOL splitPortOk = splitVC.isCollapsedToDrawer && splitVC.isDrawerOpen;
+        [splitVC setDrawerOpen:NO animated:NO];
+        assertCheck(splitLandOk && splitPortOk && !splitVC.isDrawerOpen,
+                    @"SplitViewController.landscape_split_and_portrait_drawer");
+
+        UIView *hudHost = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 1024, 768)];
+        K93ShortcutHUDView *hud = [[K93ShortcutHUDView alloc] initWithTitle:@"Shortcuts"
+                                                                     groups:[K93ShortcutHUDView defaultApplianceShortcutGroups]
+                                                                      theme:day];
+        [hud showInView:hudHost animated:NO];
+        BOOL hudShown = hud.isVisible && ([K93ShortcutHUDView activeHUDInView:hudHost] == hud);
+        [hud hideAnimated:NO];
+        NSArray<UIKeyCommand *> *hudCmds = [K93ShortcutHUDView hudKeyCommandsWithToggleAction:@selector(description)
+                                                                                dismissAction:@selector(description)];
+        assertCheck(hudShown && !hud.isVisible && hudCmds.count == 4,
+                    @"ShortcutHUDView.toggle_visibility_and_keyCommands");
 
         K93KeyboardAccessoryBar *kb = [[K93KeyboardAccessoryBar alloc] initWithPreset:K93KeyboardBarPresetTerminal theme:day];
         assertCheck(kb.items.count >= 8, @"KeyboardAccessoryBar.Terminal_preset_items");
@@ -898,6 +990,33 @@ static void k93_st_rtp_cb(const uint8_t *pkt, size_t len, void *ctx) {
         memset(patch, 0xFF, sizeof(patch));
         BOOL fbrDirty = fbrCfg && [fbr updateDirtyRect:CGRectMake(8, 8, 16, 16) pixels:patch stride:(16 * 4)];
         assertCheck(fbrCfg && fbrDirty && fbr.textureID != 0, @"GLESFramebufferRenderer.dirty_rect_glTexSubImage2D");
+
+        BOOL rgb565Cfg = [fbr configureWithWidth:1440 height:900 pixelFormat:K93GLESPixelFormatRGB565];
+        uint8_t odd565[7 * 64];
+        memset(odd565, 0x5A, sizeof(odd565));
+        BOOL rgb565Dirty = rgb565Cfg && [fbr updateDirtyRect:CGRectMake(3, 5, 13, 7) pixels:odd565 stride:64u];
+        size_t capAfter1 = fbr.scratchBufferCapacity;
+        BOOL rgb565Reuse = rgb565Dirty && [fbr updateDirtyRect:CGRectMake(7, 9, 11, 5) pixels:odd565 stride:64u] &&
+                           fbr.scratchBufferCapacity == capAfter1;
+        CGRect landRect = [fbr renderedContentRectForBounds:CGRectMake(0, 0, 1024, 768)];
+        CGRect portRect = [fbr renderedContentRectForBounds:CGRectMake(0, 0, 768, 1024)];
+        BOOL rectOk = (fabs(landRect.origin.y - 64.0) < 0.5 && fabs(landRect.size.height - 640.0) < 0.5 &&
+                       fabs(portRect.origin.y - 272.0) < 0.5 && fabs(portRect.size.height - 480.0) < 0.5);
+        assertCheck(rgb565Cfg && rgb565Reuse && fbr.pixelFormat == K93GLESPixelFormatRGB565 && rectOk,
+                    @"GLESFramebufferRenderer.RGB565_odd_width_zero_alloc_and_contentRect");
+
+        /* v2.0.0 Circular Waterfall uRowOffset zero-memmove verification */
+        BOOL wfCfg = [fbr configureWithWidth:64 height:32 pixelFormat:K93GLESPixelFormatRGBA8];
+        uint8_t wfRow[64 * 4];
+        memset(wfRow, 0xCC, sizeof(wfRow));
+        [fbr resetWaterfall];
+        BOOL wfUp1 = wfCfg && [fbr uploadWaterfallRow:wfRow];
+        float off1 = fbr.rowOffset;
+        BOOL wfUp2 = wfUp1 && [fbr uploadWaterfallRow:wfRow];
+        float off2 = fbr.rowOffset;
+        [fbr trimScratchBuffer];
+        assertCheck(wfUp2 && off1 > 0.0f && off2 != off1 && fbr.scratchBufferCapacity == 0u,
+                    @"GLESFramebufferRenderer.v200_circular_waterfall_uRowOffset_and_trim");
 
         /* Offscreen FBO test for K93GLESNV12Renderer zero-copy CVOpenGLESTextureCache */
         BOOL nv12Ok = NO;
@@ -1003,7 +1122,10 @@ static void k93_st_rtp_cb(const uint8_t *pkt, size_t len, void *ctx) {
         assertCheck(vtOk, [NSString stringWithFormat:@"VideoToolbox.H264_hw_encode_decode_loopback (%@)", vtSummary ?: @""]);
 
         K93H264Decoder *dlDec = [[K93H264Decoder alloc] initWithMode:K93H264DecoderModeDisplayLayer];
-        assertCheck(dlDec != nil && dlDec.displayLayer != nil, @"H264Decoder.AVSampleBufferDisplayLayer_created");
+        BOOL decSyncDefault = (dlDec != nil && dlDec.displayLayer != nil && dlDec.asynchronousDecompression == NO);
+        [dlDec trimMemory];
+        assertCheck(decSyncDefault && dlDec.stagingBufferCapacity == 0u,
+                    @"H264Decoder.v200_sync_default_trimMemory_and_displayLayer");
         [dlDec invalidate];
     }
 
@@ -1036,6 +1158,20 @@ static void k93_st_rtp_cb(const uint8_t *pkt, size_t len, void *ctx) {
         assertCheck(audio != nil && written == sizeof(pcm) && k93_byte_ring_available(audio.playbackRing) == sizeof(pcm),
                     @"AudioEngine.init_and_playback_ring");
         [audio stopAll];
+
+        K93AudioEngine *auEngine = [[K93AudioEngine alloc] initWithPlaybackSampleRate:48000.0
+                                                                    captureSampleRate:16000.0
+                                                                    ringCapacityBytes:16384u
+                                                                          backendMode:K93AudioBackendModeAudioUnit];
+        size_t auWritten = [auEngine writePlaybackPCM:pcm byteLength:sizeof(pcm)];
+        assertCheck(auEngine != nil &&
+                    auEngine.backendMode == K93AudioBackendModeAudioUnit &&
+                    auEngine.estimatedLatencyMs > 0.0 &&
+                    auEngine.estimatedLatencyMs < 15.0 &&
+                    auWritten == sizeof(pcm) &&
+                    auEngine.playbackBufferedBytes == sizeof(pcm),
+                    @"AudioEngine.v200_AudioUnit_RemoteIO_sub15ms_lockfree_ring");
+        [auEngine stopAll];
 
         K93OSCArg args[3];
         args[0].type = K93_OSC_TYPE_INT32;  args[0].value.i = 42;
@@ -1071,11 +1207,209 @@ static void k93_st_rtp_cb(const uint8_t *pkt, size_t len, void *ctx) {
         assertCheck(oscRx, @"MIDIClient.UDP_OSC_127.0.0.1_loopback");
     }
 
+    /* 18. v2.0.0 Deep Telemetry Flight Recorder, Redaction, LAN HTTP & Inspector (5 assertions) */
+    @autoreleasepool {
+        NSString *telBase = [tmpRoot stringByAppendingPathComponent:@"tel_test"];
+        K93TelemetryRecorder *rec = [[K93TelemetryRecorder alloc] initWithAppName:@"K93SelfTest"
+                                                                       appVersion:@K93_APPLIANCE_KIT_VERSION_STRING
+                                                                    baseDirectory:telBase];
+        [rec registerEphemeralSecret:@"ephemeral-canary-8842"];
+        [rec startSessionWithMetadata:@{@"suite": @"v200"}];
+        [rec recordStateTransitionFrom:@"idle" to:@"connected" subsystem:@"net" reason:@"test" fields:nil];
+        [rec recordNetworkStage:@"tls_handshake" subsystem:@"net" host:@"127.0.0.1" port:443 durationMs:12.5 errorCode:0 sysErrno:0 detail:@"password=leak-test-pw1 ephemeral-canary-8842" fields:@{@"token": @"secret-token-xyz"}];
+        K93TelemetryPerfSnapshot ps;
+        k93_telemetry_perf_snapshot_init(&ps);
+        ps.fps = 60.0;
+        ps.rtt_ms = 8.4;
+        ps.decode_ms = 3.1;
+        ps.rss_mb = 11.2;
+        [rec recordPerfSnapshot:ps subsystem:@"video" extraFields:nil];
+        [rec flush];
+
+        NSString *jsonlText = [NSString stringWithContentsOfFile:rec.activeSessionPath
+                                                        encoding:NSUTF8StringEncoding
+                                                           error:nil];
+        BOOL redactedOk = (jsonlText.length > 0 &&
+                           ![jsonlText containsString:@"ephemeral-canary-8842"] &&
+                           ![jsonlText containsString:@"leak-test-pw1"] &&
+                           ![jsonlText containsString:@"secret-token-xyz"]);
+        assertCheck(redactedOk, @"TelemetryRecorder.JSONL_persisted_and_secrets_redacted");
+
+        K93TelemetryPostmortemSummary pm = [rec postmortemSummary];
+        assertCheck(pm.total_events >= 3 && pm.metrics[K93_TELEMETRY_METRIC_FPS].total_samples >= 1,
+                    @"TelemetryRecorder.postmortem_summary_and_histograms");
+
+        NSInteger httpStatus = 0;
+        NSString *httpCT = nil;
+        NSData *httpBody = nil;
+        BOOL routeSessions = [rec handleHTTPMethod:@"GET" path:@"/api/telemetry/sessions" query:nil
+                                        statusCode:&httpStatus contentType:&httpCT filename:nil responseBody:&httpBody];
+        BOOL routeLatest = [rec handleHTTPMethod:@"GET" path:@"/api/telemetry/latest" query:@"limit=10"
+                                      statusCode:&httpStatus contentType:&httpCT filename:nil responseBody:&httpBody];
+        assertCheck(routeSessions && routeLatest && httpStatus == 200 && httpBody.length > 0,
+                    @"TelemetryRecorder.HTTP_api_sessions_and_latest");
+
+        K93LANServerConfig tcfg;
+        k93_server_config_init(&tcfg, 0);
+        tcfg.bind_address = "127.0.0.1";
+        K93LANServer *tsrv = k93_server_create(&tcfg);
+        BOOL regOk = (tsrv != NULL && [rec registerRoutesOnLANServer:tsrv]);
+        if (tsrv) k93_server_destroy(tsrv);
+        assertCheck(regOk, @"TelemetryRecorder.registerRoutesOnLANServer");
+
+        __block BOOL inspOk = NO;
+        k93_st_run_on_main(^{
+            K93TelemetryInspectorViewController *insp =
+                [[K93TelemetryInspectorViewController alloc] initWithRecorder:rec
+                                                                        theme:[K93Theme themeForMode:K93ThemeModeDay]];
+            insp.view.frame = CGRectMake(0, 0, 1024, 768);
+            [insp.view layoutIfNeeded];
+            [insp refreshTelemetry];
+            NSString *expPath = [insp triggerExportBundle];
+            inspOk = (insp.tableView != nil && expPath.length > 0 && [[NSFileManager defaultManager] fileExistsAtPath:expPath]);
+        });
+        assertCheck(inspOk, @"TelemetryInspectorVC.render_and_export_bundle");
+        [rec clearEphemeralSecrets];
+    }
+
+    /* 19. v2.0.0 Modern Crypto (PBKDF2/HKDF/ChaCha20-Poly1305/X25519/Ed25519/TOTP) & K93SecretStore (5 assertions) */
+    @autoreleasepool {
+        uint8_t dk[32], okm[42], ikm[22];
+        memset(ikm, 0x0b, sizeof(ikm));
+        const uint8_t hkSalt[13] = { 0x00,0x01,0x02,0x03,0x04,0x05,0x06,0x07,0x08,0x09,0x0a,0x0b,0x0c };
+        const uint8_t hkInfo[10] = { 0xf0,0xf1,0xf2,0xf3,0xf4,0xf5,0xf6,0xf7,0xf8,0xf9 };
+        const uint8_t expPBKDF2[32] = {
+            0x12,0x0f,0xb6,0xcf,0xfc,0xf8,0xb3,0x2c,0x43,0xe7,0x22,0x52,0x56,0xc4,0xf8,0x37,
+            0xa8,0x65,0x48,0xc9,0x2c,0xcc,0x35,0x48,0x08,0x05,0x98,0x7c,0xb7,0x0b,0xe1,0x7b
+        };
+        const uint8_t expHKDF[42] = {
+            0x3c,0xb2,0x5f,0x25,0xfa,0xac,0xd5,0x7a,0x90,0x43,0x4f,0x64,0xd0,0x36,0x2f,0x2a,
+            0x2d,0x2d,0x0a,0x90,0xcf,0x1a,0x5a,0x4c,0x5d,0xb0,0x2d,0x56,0xec,0xc4,0xc5,0xbf,
+            0x34,0x00,0x72,0x08,0xd5,0xb8,0x87,0x18,0x58,0x65
+        };
+        BOOL kdfOk = (k93_pbkdf2_hmac_sha256("password", 8, (const uint8_t *)"salt", 4, 1, dk, 32) == 0 &&
+                      k93_ct_equal(dk, expPBKDF2, 32) == 1 &&
+                      k93_hkdf_sha256(hkSalt, sizeof(hkSalt), ikm, sizeof(ikm), hkInfo, sizeof(hkInfo), okm, sizeof(okm)) == 0 &&
+                      k93_ct_equal(okm, expHKDF, sizeof(expHKDF)) == 1);
+        assertCheck(kdfOk, @"CryptoV2.PBKDF2_and_HKDF_SHA256");
+
+        uint8_t ckey[32], cnonce[12], cct[16], cpt[16], ctag[16];
+        memset(ckey, 0x42, sizeof(ckey));
+        memset(cnonce, 0x07, sizeof(cnonce));
+        const uint8_t msg16[] = "K93ApplianceV200";
+        BOOL chachaOk = (k93_chacha20_poly1305_encrypt(ckey, cnonce, (const uint8_t *)"aad", 3, msg16, 16, cct, ctag) == 0 &&
+                         k93_chacha20_poly1305_decrypt(ckey, cnonce, (const uint8_t *)"aad", 3, cct, 16, ctag, cpt) == 0 &&
+                         k93_ct_equal(cpt, msg16, 16) == 1);
+        cct[0] ^= 0xFF;
+        chachaOk = chachaOk && (k93_chacha20_poly1305_decrypt(ckey, cnonce, (const uint8_t *)"aad", 3, cct, 16, ctag, cpt) != 0);
+        k93_secure_zero(ckey, sizeof(ckey));
+        assertCheck(chachaOk && ckey[0] == 0, @"CryptoV2.ChaCha20_Poly1305_tamper_and_secure_zero");
+
+        uint8_t pubA[32], secA[32], pubB[32], secB[32], shAB[32], shBA[32];
+        BOOL xOk = (k93_x25519_keypair(pubA, secA) == 0 &&
+                    k93_x25519_keypair(pubB, secB) == 0 &&
+                    k93_x25519_shared_secret(secA, pubB, shAB) == 0 &&
+                    k93_x25519_shared_secret(secB, pubA, shBA) == 0 &&
+                    k93_ct_equal(shAB, shBA, 32) == 1);
+        uint8_t edPub[32], edSeed[32], edSig[64];
+        BOOL edOk = (k93_ed25519_keypair(edPub, edSeed) == 0 &&
+                     k93_ed25519_sign(edSeed, msg16, 16, edSig) == 0 &&
+                     k93_ed25519_verify(edPub, msg16, 16, edSig) == 0);
+        assertCheck(xOk && edOk, @"CryptoV2.X25519_ECDH_and_Ed25519_sign_verify");
+
+        const uint8_t totpKey[] = "12345678901234567890";
+        uint32_t code = 0;
+        BOOL totpOk = (k93_totp_generate(totpKey, 20, 59, 30, K93_TOTP_SHA1, 8, &code) == 0 &&
+                       code == 94287082u &&
+                       k93_totp_verify(totpKey, 20, 59, 30, 1, K93_TOTP_SHA1, 8, code) == 1);
+        assertCheck(totpOk, @"CryptoV2.TOTP_RFC6238_vector");
+
+        NSString *vaultPath = [tmpRoot stringByAppendingPathComponent:@"secrets.vault"];
+        K93SecretStore *ss = [[K93SecretStore alloc] initWithService:@"org.olekkut.k93.selftest"
+                                                         backendMode:K93SecretStoreBackendEncryptedFileOnly
+                                                    fallbackFilePath:vaultPath];
+        NSError *ssErr = nil;
+        BOOL saved = [ss setString:@"k93-vault-pass-v2" forAccount:@"host1" error:&ssErr];
+        NSString *got = [ss stringForAccount:@"host1" error:&ssErr];
+        NSData *rawVault = [NSData dataWithContentsOfFile:vaultPath];
+        NSData *needle = [@"k93-vault-pass-v2" dataUsingEncoding:NSUTF8StringEncoding];
+        BOOL noPlaintext = (rawVault.length > 0 &&
+                            [rawVault rangeOfData:needle options:0 range:NSMakeRange(0, rawVault.length)].location == NSNotFound);
+        BOOL migrated = NO;
+        NSString *resMig = [ss resolveOrMigratePlaintextSecret:@"legacy-pw-9"
+                                                    forAccount:@"host2"
+                                                       service:nil
+                                                    didMigrate:&migrated
+                                                         error:&ssErr];
+        assertCheck(saved && [got isEqualToString:@"k93-vault-pass-v2"] && noPlaintext && migrated && [resMig isEqualToString:@"legacy-pw-9"],
+                    @"SecretStore.AES256_GCM_vault_zero_plaintext_and_migration");
+    }
+
+    /* 20. v2.0.0 UDP/WOL, Bonjour K93LANDiscovery, TLS Session Cache & Keep-Alive Pool (4 assertions) */
+    @autoreleasepool {
+        uint8_t wol[K93_UDP_WOL_PACKET_LEN];
+        BOOL wolOk = (k93_udp_build_wol_packet_from_str("AA:BB:CC:DD:EE:FF", wol) == K93_UDP_OK &&
+                      wol[0] == 0xFF && wol[5] == 0xFF && wol[6] == 0xAA && wol[101] == 0xFF);
+        K93UDPSocketConfig ucfg;
+        k93_udp_config_init(&ucfg, K93_UDP_FAMILY_IPV4);
+        K93UDPSocket *rx = NULL, *tx = NULL;
+        BOOL udpOk = NO;
+        if (k93_udp_open(&ucfg, &rx) == K93_UDP_OK && k93_udp_bind(rx, "127.0.0.1", 0) == K93_UDP_OK &&
+            k93_udp_open(&ucfg, &tx) == K93_UDP_OK) {
+            uint16_t uport = k93_udp_local_port(rx);
+            char rbuf[32];
+            K93UDPAddress srcAddr;
+            if (k93_udp_sendto(tx, "k93udp", 6, "127.0.0.1", uport) == 6 &&
+                k93_udp_wait_readable(rx, 500) == 1 &&
+                k93_udp_recvfrom(rx, rbuf, sizeof(rbuf), &srcAddr, 500) == 6 &&
+                memcmp(rbuf, "k93udp", 6) == 0) {
+                udpOk = YES;
+            }
+        }
+        k93_udp_close(tx);
+        k93_udp_close(rx);
+        assertCheck(wolOk && udpOk, @"UDPSocket.WOL_magic_packet_and_loopback_datagram");
+
+        K93LANDiscovery *disc = [[K93LANDiscovery alloc] init];
+        K93LANDiscoveredService *s1 = [[K93LANDiscoveredService alloc] initWithName:@"DeskHost"
+                                                                        serviceType:K93LANServiceTypeK93Beam
+                                                                             domain:K93LANDomainLocal
+                                                                           hostName:@"desk.local"
+                                                                        ipv4Address:@"127.0.0.1"
+                                                                        ipv6Address:nil
+                                                                               port:49300
+                                                                      txtRecordDict:@{@"tls": @"0"}
+                                                                           lastSeen:[NSDate date]];
+        BOOL ins = [disc upsertDiscoveredService:s1];
+        BOOL upd = ![disc upsertDiscoveredService:s1];
+        BOOL rem = [disc removeDiscoveredServiceWithKey:s1.serviceKey];
+        assertCheck(ins && upd && rem && [K93LANDiscovery defaultServiceTypes].count >= 7,
+                    @"LANDiscovery.presets_dedup_and_upsert_remove");
+
+        K93TLSSessionCache *scache = k93_tls_session_cache_create(8, 60);
+        uint8_t sblob[8] = {1,2,3,4,5,6,7,8}, sgot[16];
+        size_t sgotLen = 0;
+        BOOL cacheOk = (scache != NULL &&
+                        k93_tls_session_cache_put(scache, "k1", sblob, 8, 0) == K93_STREAM_OK &&
+                        k93_tls_session_cache_get(scache, "k1", sgot, sizeof(sgot), &sgotLen) == K93_STREAM_OK &&
+                        sgotLen == 8 && memcmp(sgot, sblob, 8) == 0);
+        k93_tls_session_cache_free(scache);
+        assertCheck(cacheOk, @"TLSStream.v200_session_ticket_cache_roundtrip");
+
+        K93StreamPool *spool = k93_stream_pool_create(4, 15000);
+        K93StreamPoolStats pstats;
+        if (spool) k93_stream_pool_stats(spool, &pstats);
+        BOOL poolOk = (spool != NULL && pstats.max_idle == 4 &&
+                       [[K93NetClient sharedClient] poolStatistics] != nil);
+        k93_stream_pool_free(spool);
+        assertCheck(poolOk, @"NetClient.v200_keepalive_pool_and_stats");
+    }
+
     /* Cleanup temp directory & flush caches before final Peak RSS check */
     [fm removeItemAtPath:tmpRoot error:nil];
     [[K93MemoryCoordinator sharedCoordinator] handleMemoryTier:K93MemoryTier1];
 
-    /* 18. Final Peak RSS Budget Assertion (< 25.0 MB) */
+    /* 21. Final Peak RSS Budget Assertion (< 25.0 MB) */
     K93MemoryCoordinator *mcFinal = [K93MemoryCoordinator sharedCoordinator];
     double curMB = (double)[mcFinal currentRSSBytes] / (1024.0 * 1024.0);
     double peakMB = (double)[mcFinal peakRSSBytes] / (1024.0 * 1024.0);
@@ -1094,7 +1428,7 @@ static void k93_st_rtp_cb(const uint8_t *pkt, size_t len, void *ctx) {
 }
 
 /* =========================================================================
- * Live 1024x768 Preview Renderer (6 PNGs)
+ * Live 1024x768 Preview Renderer (8 PNGs)
  * ========================================================================= */
 
 + (int)renderPreviewsToDirectory:(NSString *)outDir window:(nullable UIWindow *)window {
@@ -1330,7 +1664,7 @@ static void k93_st_rtp_cb(const uint8_t *pkt, size_t len, void *ctx) {
         shell.view.frame = canvasRect;
         [stage addSubview:shell.view];
         [shell endAppearanceTransition];
-        [shell selectTabAtIndex:3];
+        [shell selectTabAtIndex:5];
         [shell.diagnosticsVC refreshMetrics];
         [shell.view setNeedsLayout];
         [shell.view layoutIfNeeded];
@@ -1346,10 +1680,65 @@ static void k93_st_rtp_cb(const uint8_t *pkt, size_t len, void *ctx) {
         recordPNG(@"06_diagnostics_immortal_tls.png", ok, bytes);
     }
 
+    /* 07_workspace_split_settings.png: Adaptive K93SplitViewController + Bonjour Discovery + Settings Form */
+    @autoreleasepool {
+        [K93GlassAssetFactory prebakeAssetsForTheme:dayTheme];
+        UIView *stage = [[UIView alloc] initWithFrame:canvasRect];
+        stage.backgroundColor = dayTheme.canvasColor;
+        if (window) [window addSubview:stage];
+
+        K93KitDemoShell *shell = [[K93KitDemoShell alloc] initWithTheme:dayTheme];
+        [shell beginAppearanceTransition:YES animated:NO];
+        shell.view.frame = canvasRect;
+        [stage addSubview:shell.view];
+        [shell endAppearanceTransition];
+        [shell selectTabAtIndex:3];
+        [shell.view setNeedsLayout];
+        [shell.view layoutIfNeeded];
+        k93_st_tick_runloop(0.08);
+
+        NSUInteger bytes = 0;
+        NSString *p = [outDir stringByAppendingPathComponent:@"07_workspace_split_settings.png"];
+        BOOL ok = k93_st_save_view_png(stage, p, &bytes);
+        [shell beginAppearanceTransition:NO animated:NO];
+        [shell.view removeFromSuperview];
+        [shell endAppearanceTransition];
+        [stage removeFromSuperview];
+        recordPNG(@"07_workspace_split_settings.png", ok, bytes);
+    }
+
+    /* 08_telemetry_inspector.png: K93TelemetryInspectorViewController with Postmortem Summary & Log Stream */
+    @autoreleasepool {
+        [K93GlassAssetFactory prebakeAssetsForTheme:nightTheme];
+        UIView *stage = [[UIView alloc] initWithFrame:canvasRect];
+        stage.backgroundColor = nightTheme.canvasColor;
+        if (window) [window addSubview:stage];
+
+        K93KitDemoShell *shell = [[K93KitDemoShell alloc] initWithTheme:nightTheme];
+        [shell beginAppearanceTransition:YES animated:NO];
+        shell.view.frame = canvasRect;
+        [stage addSubview:shell.view];
+        [shell endAppearanceTransition];
+        [shell selectTabAtIndex:4];
+        [shell.telemetryVC refreshTelemetry];
+        [shell.view setNeedsLayout];
+        [shell.view layoutIfNeeded];
+        k93_st_tick_runloop(0.08);
+
+        NSUInteger bytes = 0;
+        NSString *p = [outDir stringByAppendingPathComponent:@"08_telemetry_inspector.png"];
+        BOOL ok = k93_st_save_view_png(stage, p, &bytes);
+        [shell beginAppearanceTransition:NO animated:NO];
+        [shell.view removeFromSuperview];
+        [shell endAppearanceTransition];
+        [stage removeFromSuperview];
+        recordPNG(@"08_telemetry_inspector.png", ok, bytes);
+    }
+
     [K93GlassAssetFactory clearCache];
     printf("RENDER_PREVIEWS_DONE passed=%d failed=%d dir=%s\n", okCount, failCount, outDir.UTF8String);
     fflush(stdout);
-    return (failCount == 0 && okCount == 6) ? 0 : 1;
+    return (failCount == 0 && okCount == 8) ? 0 : 1;
 }
 
 @end

@@ -543,8 +543,10 @@ static void k93MIDINotifyProc(const MIDINotification *message, void *refCon);
     const MIDIPacket *pkt = &pktlist->packet[0];
     for (UInt32 i = 0u; i < pktlist->numPackets; ++i) {
         if (pkt->length > 0u) {
-            NSData *data = [NSData dataWithBytes:pkt->data length:pkt->length];
-            cb(data, srcName);
+            @autoreleasepool {
+                NSData *data = [NSData dataWithBytes:pkt->data length:pkt->length];
+                cb(data, srcName);
+            }
         }
         pkt = MIDIPacketNext(pkt);
     }
@@ -600,7 +602,9 @@ static void k93MIDINotifyProc(const MIDINotification *message, void *refCon);
 
     __weak typeof(self) weakSelf = self;
     dispatch_source_set_event_handler(_oscReadSource, ^{
-        [weakSelf drainOSCSocket];
+        @autoreleasepool {
+            [weakSelf drainOSCSocket];
+        }
     });
     dispatch_source_set_cancel_handler(_oscReadSource, ^{
         close(fd);
@@ -756,11 +760,13 @@ static void k93MIDINotifyProc(const MIDINotification *message, void *refCon);
 static void k93MIDIReadProc(const MIDIPacketList *pktlist,
                             void *readProcRefCon,
                             void *srcConnRefCon) {
-    K93MIDICallbackBox *box = (__bridge K93MIDICallbackBox *)readProcRefCon;
-    K93MIDIClient *client = box ? box.client : nil;
-    MIDIEndpointRef srcRef = (MIDIEndpointRef)(uintptr_t)srcConnRefCon;
-    if (client) {
-        [client handleIncomingMIDIPacketList:pktlist sourceRef:srcRef];
+    @autoreleasepool {
+        K93MIDICallbackBox *box = (__bridge K93MIDICallbackBox *)readProcRefCon;
+        K93MIDIClient *client = box ? box.client : nil;
+        MIDIEndpointRef srcRef = (MIDIEndpointRef)(uintptr_t)srcConnRefCon;
+        if (client) {
+            [client handleIncomingMIDIPacketList:pktlist sourceRef:srcRef];
+        }
     }
 }
 
@@ -768,15 +774,17 @@ static void k93MIDINotifyProc(const MIDINotification *message, void *refCon) {
     if (!message || !refCon) {
         return;
     }
-    if (message->messageID == kMIDIMsgSetupChanged ||
-        message->messageID == kMIDIMsgObjectAdded) {
-        K93MIDICallbackBox *box = (__bridge K93MIDICallbackBox *)refCon;
-        K93MIDIClient *client = box ? box.client : nil;
-        if (client) {
-            __weak K93MIDIClient *weakClient = client;
-            dispatch_async(dispatch_get_main_queue(), ^{
-                [weakClient refreshEndpoints];
-            });
+    @autoreleasepool {
+        if (message->messageID == kMIDIMsgSetupChanged ||
+            message->messageID == kMIDIMsgObjectAdded) {
+            K93MIDICallbackBox *box = (__bridge K93MIDICallbackBox *)refCon;
+            K93MIDIClient *client = box ? box.client : nil;
+            if (client) {
+                __weak K93MIDIClient *weakClient = client;
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    [weakClient refreshEndpoints];
+                });
+            }
         }
     }
 }

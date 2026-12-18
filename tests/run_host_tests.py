@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
 """
-K93ApplianceKit v1.0.0 - Host C99 Unit Test, 10-Gate & Scaffolder Smoke Runner.
+K93ApplianceKit v2.0.0 - Host C99 Unit Test, 10-Gate & Scaffolder Smoke Runner.
 
-1. Compiles and runs all 6 pure-C99 unit test suites under BOTH clang and gcc
-   with strict `-std=c99 -Wall -Wextra -Werror` (12 binary executions total).
+1. Compiles and runs all 11 pure-C99 unit test suites under BOTH clang and gcc
+   with strict `-std=c99 -Wall -Wextra -Werror` (22 binary executions total).
 2. Runs `scripts/k93_gates.py` (all 10 static, ABI, anti-slop, privacy,
-   pure-C99 boundary, Mach-O binary, and third_party manifest gates).
-3. Runs end-to-end Scaffolder Smoke Test via `scripts/k93-new-app.py` in a
-   temporary directory, cross-compiling generated armv7-apple-ios8.0 `.app`
-   and `.deb` bundles with 0 warnings and passing all 10 gates.
+   pure-C99 boundary, Mach-O binary, and third_party manifest gates) plus
+   v2.0.0 API/contract checks and `scripts/hil_verify.py --self-check`.
+3. Runs end-to-end Scaffolder Smoke Test via `scripts/k93-new-app.py` (with
+   v2.0.0 Telemetry & SecretStore opt-in) in a temporary directory,
+   cross-compiling generated armv7-apple-ios8.0 `.app` and `.deb` bundles with
+   0 warnings and passing all 10 gates.
 """
 
 import argparse
@@ -214,12 +216,24 @@ def compile_third_party(comp_bin: str, comp_name: str, tmp_dir: Path) -> dict[st
     return objs
 
 
-def run_c99_suites(tmp_dir: Path) -> int:
+def run_c99_suites(tmp_dir: Path, compiler: str = "both") -> int:
     clang_bin = shutil.which("clang")
     gcc_bin = shutil.which("gcc")
-    if not clang_bin or not gcc_bin:
-        print(f"FAIL: Both clang and gcc are required (clang={clang_bin}, gcc={gcc_bin})", file=sys.stderr)
-        sys.exit(1)
+    if compiler == "clang":
+        if not clang_bin:
+            print("FAIL: clang is required on PATH", file=sys.stderr)
+            sys.exit(1)
+        compilers = (("clang", clang_bin),)
+    elif compiler == "gcc":
+        if not gcc_bin:
+            print("FAIL: gcc is required on PATH", file=sys.stderr)
+            sys.exit(1)
+        compilers = (("gcc", gcc_bin),)
+    else:
+        if not clang_bin or not gcc_bin:
+            print(f"FAIL: Both clang and gcc are required (clang={clang_bin}, gcc={gcc_bin})", file=sys.stderr)
+            sys.exit(1)
+        compilers = (("clang", clang_bin), ("gcc", gcc_bin))
 
     sqlite_lib = find_sqlite3_lib()
     inc_flags = [
@@ -251,10 +265,22 @@ def run_c99_suites(tmp_dir: Path) -> int:
             [],
         ),
         (
+            "test_crypto_v2",
+            [REPO / "tests/test_crypto_v2.c", REPO / "src/core/K93Crypto.c"],
+            [],
+            [],
+        ),
+        (
             "test_sqlite",
             [REPO / "tests/test_sqlite.c", REPO / "src/core/K93SQLite.c"],
             [],
             [sqlite_lib],
+        ),
+        (
+            "test_telemetry",
+            [REPO / "tests/test_telemetry.c", REPO / "src/core/K93TelemetryCore.c"],
+            [],
+            ["-lpthread", "-lm"],
         ),
         (
             "test_net",
@@ -273,6 +299,23 @@ def run_c99_suites(tmp_dir: Path) -> int:
             ["-lpthread"],
         ),
         (
+            "test_tls_keepalive",
+            [
+                REPO / "tests/test_tls_keepalive.c",
+                REPO / "src/net/K93TLSStream.c",
+                REPO / "src/net/K93CABundle.c",
+                REPO / "src/core/K93Crypto.c",
+            ],
+            [],
+            ["-lpthread"],
+        ),
+        (
+            "test_udp_socket",
+            [REPO / "tests/test_udp_socket.c", REPO / "src/net/K93UDPSocket.c"],
+            [],
+            [],
+        ),
+        (
             "test_ui_tokens_md",
             [REPO / "tests/test_ui_tokens_md.c", REPO / "src/ui/K93MarkdownRenderer.c"],
             ["md4c"],
@@ -282,6 +325,7 @@ def run_c99_suites(tmp_dir: Path) -> int:
             "test_media_dsp_term",
             [
                 REPO / "tests/test_media_dsp_term.c",
+                REPO / "src/gpu/K93GLESFramebufferMath.c",
                 REPO / "src/gpu/K93TerminalCore.c",
                 REPO / "src/video/K93H264Parser.c",
                 REPO / "src/audio/K93DSP.c",
@@ -289,10 +333,21 @@ def run_c99_suites(tmp_dir: Path) -> int:
             ["vterm"],
             ["-lm"],
         ),
+        (
+            "test_gpu_audio_video",
+            [
+                REPO / "tests/test_gpu_audio_video.c",
+                REPO / "src/gpu/K93GLESFramebufferMath.c",
+                REPO / "src/video/K93H264Parser.c",
+                REPO / "src/core/K93RingBuffer.c",
+            ],
+            [],
+            ["-lm"],
+        ),
     ]
 
     total_runs = 0
-    for comp_name, comp_bin in (("clang", clang_bin), ("gcc", gcc_bin)):
+    for comp_name, comp_bin in compilers:
         print(f"=== Host C99 Unit Tests ({comp_name} -std=c99 -Wall -Wextra -Werror) ===")
         tp_objs = compile_third_party(comp_bin, comp_name, tmp_dir)
         for name, srcs, tp_keys, libs in suite_specs:
@@ -350,15 +405,85 @@ def run_wheel_roller_and_inset_checks() -> None:
     if "diagnosticsVC.topContentInset = 76.0f" not in demo_shell_m:
         errors.append("demo/K93KitDemoShell.m: missing diagnosticsVC.topContentInset = 76.0f")
 
+    kit_h = (REPO / "include/K93ApplianceKit.h").read_text(encoding="utf-8")
+    for req in (
+        'K93_APPLIANCE_KIT_VERSION_STRING "2.0.0"',
+        '#include "core/K93TelemetryCore.h"',
+        '#include "net/K93UDPSocket.h"',
+        '#import "runtime/K93TelemetryRecorder.h"',
+        '#import "runtime/K93SecretStore.h"',
+        '#import "net/K93LANDiscovery.h"',
+        '#import "ui/K93TelemetryInspectorViewController.h"',
+        '#import "ui/K93SettingsFormViewController.h"',
+        '#import "ui/K93SplitViewController.h"',
+        '#import "ui/K93ShortcutHUDView.h"',
+    ):
+        if req not in kit_h:
+            errors.append(f"include/K93ApplianceKit.h: missing {req!r}")
+
+    fb_h = (REPO / "src/gpu/K93GLESFramebufferRenderer.h").read_text(encoding="utf-8")
+    fb_m = (REPO / "src/gpu/K93GLESFramebufferRenderer.m").read_text(encoding="utf-8")
+    for req in (
+        "K93GLESPixelFormatRGB565 = 2",
+        "- (CGRect)renderedContentRectForBounds:(CGRect)bounds;",
+        "- (CGRect)renderedContentRect;",
+        "- (BOOL)uploadWaterfallRow:(const void *)rowPixels;",
+    ):
+        if req not in fb_h:
+            errors.append(f"src/gpu/K93GLESFramebufferRenderer.h: missing {req!r}")
+    for req in ("GL_UNSIGNED_SHORT_5_6_5", "k93_gles_unpack_alignment", "k93_gles_pack_dirty_rows", "renderedContentRectForBounds:", "uRowOffset"):
+        if req not in fb_m:
+            errors.append(f"src/gpu/K93GLESFramebufferRenderer.m: missing {req!r}")
+
+    audio_h = (REPO / "src/audio/K93AudioEngine.h").read_text(encoding="utf-8")
+    if "K93AudioBackendModeAudioUnit" not in audio_h:
+        errors.append("src/audio/K93AudioEngine.h: missing K93AudioBackendModeAudioUnit")
+
+    dec_h = (REPO / "src/video/K93H264Decoder.h").read_text(encoding="utf-8")
+    if "- (void)trimMemory;" not in dec_h:
+        errors.append("src/video/K93H264Decoder.h: missing -trimMemory")
+
+    for req in (
+        "@interface K93CredentialsPromptSheet : K93OverlayViewController",
+        "errorBannerText",
+        "showUsernameField",
+        "usernamePlaceholder",
+        "passwordPlaceholder",
+        "initialUsername",
+        "rememberCredentials",
+        "showRememberToggle",
+        "passwordKeyboardType",
+        "securePasswordEntry",
+        "+ (instancetype)presentFrom:(UIViewController *)presenter",
+    ):
+        if req not in overlay_h:
+            errors.append(f"src/ui/K93OverlayViewController.h: missing {req!r}")
+    if "@implementation K93CredentialsPromptSheet" not in overlay_m:
+        errors.append("src/ui/K93OverlayViewController.m: missing @implementation K93CredentialsPromptSheet")
+
+    for rel in (
+        "src/net/K93NetClient.m",
+        "src/video/K93H264Decoder.m",
+        "src/video/K93H264Encoder.m",
+        "src/audio/K93AudioEngine.m",
+        "src/audio/K93MIDIClient.m",
+    ):
+        src_txt = (REPO / rel).read_text(encoding="utf-8")
+        if "@autoreleasepool" not in src_txt:
+            errors.append(f"{rel}: missing @autoreleasepool in background/callback paths")
+
     if errors:
         for err in errors:
             print(f"  [FAIL] {err}", file=sys.stderr)
         sys.exit(1)
-    print("  [PASS] K93WheelRollerView pure-UIKit wheel, zero UIPickerView, and diagnosticsVC.topContentInset = 76.0f verified")
+    print("  [PASS] K93WheelRollerView, v2.0.0 umbrella/GPU/Audio/Video/CredentialsPromptSheet APIs, and @autoreleasepool checks verified")
 
 
 def run_gates(require_binary: bool) -> None:
     run_wheel_roller_and_inset_checks()
+    print("=== Running scripts/hil_verify.py --self-check ===")
+    hil_res = run_cmd([sys.executable, str(REPO / "scripts/hil_verify.py"), "--self-check"], timeout=60)
+    print(hil_res.stdout.strip())
     print("=== Running scripts/k93_gates.py (All 10 Gates) ===")
     demo_bin = REPO / "build/K93KitDemo.app/K93KitDemo"
     cmd = [sys.executable, str(REPO / "scripts/k93_gates.py"), "--repo", str(REPO)]
@@ -366,7 +491,7 @@ def run_gates(require_binary: bool) -> None:
         cmd.extend(["--binary", str(demo_bin)])
     if require_binary:
         cmd.append("--require-binary")
-    res = run_cmd(cmd, timeout=120)
+    res = run_cmd(cmd, timeout=300)
     print(res.stdout.strip())
 
 
@@ -391,6 +516,8 @@ def run_scaffold_smoke_test(tmp_dir: Path, templates: list[str]) -> None:
             "--pkg", app_pkg,
             "--out", str(app_dir),
             "--template", tpl,
+            "--with-telemetry",
+            "--with-secret-store",
             "--kit-dir", str(REPO),
         ])
         run_cmd(
@@ -426,7 +553,9 @@ def run_scaffold_smoke_test(tmp_dir: Path, templates: list[str]) -> None:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="K93ApplianceKit host test, gate, and scaffolder smoke suite")
+    parser = argparse.ArgumentParser(description="K93ApplianceKit v2.0.0 host test, gate, and scaffolder smoke suite")
+    parser.add_argument("--compiler", choices=("both", "clang", "gcc"), default="both", help="Host C99 compiler(s) to run (default: both)")
+    parser.add_argument("--skip-c99", action="store_true", help="Skip pure-C99 unit test suites")
     parser.add_argument("--skip-gates", action="store_true", help="Skip scripts/k93_gates.py")
     parser.add_argument("--skip-scaffold", action="store_true", help="Skip end-to-end armv7 scaffolder smoke test")
     parser.add_argument("--require-binary", action="store_true", help="Require build/K93KitDemo.app/K93KitDemo in Gate 9")
@@ -439,13 +568,13 @@ def main() -> int:
 
     tmp_dir = Path(tempfile.mkdtemp(prefix="k93-kit-host-tests-"))
     try:
-        runs = run_c99_suites(tmp_dir)
+        runs = 0 if args.skip_c99 else run_c99_suites(tmp_dir, compiler=args.compiler)
         if not args.skip_gates:
             run_gates(require_binary=args.require_binary)
         if not args.skip_scaffold:
             templates = [t.strip() for t in args.templates.split(",") if t.strip()]
             run_scaffold_smoke_test(tmp_dir, templates)
-        print(f"=== K93ApplianceKit Host Test Suite: ALL PASS ({runs} clang+gcc C99 runs + 10 gates + armv7 scaffold smoke) ===")
+        print(f"=== K93ApplianceKit v2.0.0 Host Test Suite: ALL PASS ({runs} clang+gcc C99 runs + 10 gates + armv7 scaffold smoke) ===")
         return 0
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)

@@ -206,7 +206,7 @@ static UIColor *k93_colorForSemanticLevel(K93Theme *theme, K93SemanticLevel leve
     CGFloat h = floorf((float)CGRectGetHeight(self.bounds));
     if (w < 60.0f || h < 50.0f) return;
 
-    CGFloat pad = 14.0f;
+    CGFloat pad = (h < 104.0f) ? 10.0f : 14.0f;
     CGFloat titleX = pad;
     if (!self.iconView.hidden) {
         self.iconView.frame = CGRectMake(pad, pad, 16.0f, 16.0f);
@@ -214,9 +214,10 @@ static UIColor *k93_colorForSemanticLevel(K93Theme *theme, K93SemanticLevel leve
     }
     self.titleLabel.frame = CGRectMake(titleX, pad, MAX(40.0f, w - titleX - pad), 16.0f);
 
-    CGFloat bottomAreaH = self.deltaBadge.hidden ? 0.0f : 28.0f;
-    CGFloat valY = pad + 24.0f;
-    CGFloat valH = MAX(28.0f, h - valY - pad - bottomAreaH);
+    CGFloat bottomAreaH = self.deltaBadge.hidden ? 0.0f : ((h < 104.0f) ? 24.0f : 28.0f);
+    CGFloat valY = pad + ((h < 104.0f) ? 20.0f : 24.0f);
+    CGFloat availValH = MAX(18.0f, h - valY - pad - bottomAreaH);
+    CGFloat valH = (h < 104.0f) ? availValH : MAX(28.0f, availValH);
 
     if (!self.unitLabel.hidden && self.unitText.length > 0) {
         CGFloat availW = MAX(40.0f, w - pad * 2.0f);
@@ -314,6 +315,7 @@ static UIColor *k93_colorForSemanticLevel(K93Theme *theme, K93SemanticLevel leve
         _lineLayer.lineCap = kCALineCapRound;
         [_plotContainer.layer addSublayer:_lineLayer];
 
+        [self updateValueLabel];
         [self applyTheme:_theme];
     }
     return self;
@@ -404,9 +406,12 @@ static UIColor *k93_colorForSemanticLevel(K93Theme *theme, K93SemanticLevel leve
     self.valueLabel.textColor = self.theme.primaryOnGlassColor;
 
     UIColor *stroke = self.useSecondaryChartColor ? self.theme.chartLine2Color : self.theme.chartLine1Color;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
     self.gridLayer.strokeColor = self.theme.gridLineColor.CGColor;
     self.lineLayer.strokeColor = stroke.CGColor;
     self.fillLayer.fillColor = [stroke colorWithAlphaComponent:(self.theme.isEInk ? 0.08f : 0.14f)].CGColor;
+    [CATransaction commit];
 }
 
 - (void)layoutSubviews {
@@ -425,9 +430,12 @@ static UIColor *k93_colorForSemanticLevel(K93Theme *theme, K93SemanticLevel leve
 
     CGRect plotRect = CGRectMake(pad, pad + 24.0f, MAX(20.0f, w - pad * 2.0f), MAX(20.0f, h - pad * 2.0f - 24.0f));
     self.plotContainer.frame = plotRect;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
     self.gridLayer.frame = self.plotContainer.bounds;
     self.fillLayer.frame = self.plotContainer.bounds;
     self.lineLayer.frame = self.plotContainer.bounds;
+    [CATransaction commit];
 
     if (!CGSizeEqualToSize(plotRect.size, _lastPlotSize)) {
         _lastPlotSize = plotRect.size;
@@ -448,7 +456,10 @@ static UIColor *k93_colorForSemanticLevel(K93Theme *theme, K93SemanticLevel leve
         CGPathMoveToPoint(gp, NULL, 0.0f, y);
         CGPathAddLineToPoint(gp, NULL, pw, y);
     }
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
     self.gridLayer.path = gp;
+    [CATransaction commit];
     CGPathRelease(gp);
 }
 
@@ -456,13 +467,21 @@ static UIColor *k93_colorForSemanticLevel(K93Theme *theme, K93SemanticLevel leve
     CGFloat pw = self.plotContainer.bounds.size.width;
     CGFloat ph = self.plotContainer.bounds.size.height;
     if (pw < 8.0f || ph < 8.0f || _count == 0 || !_samples) {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
         self.lineLayer.path = NULL;
         self.fillLayer.path = NULL;
+        [CATransaction commit];
         return;
     }
 
-    double lo = self.minValue;
-    double hi = self.maxValue;
+    double lo = isfinite(self.minValue) ? self.minValue : 0.0;
+    double hi = isfinite(self.maxValue) ? self.maxValue : 100.0;
+    if (lo > hi) {
+        double tmp = lo;
+        lo = hi;
+        hi = tmp;
+    }
     NSUInteger startIdx = (_count < _cap) ? 0 : _head;
     if (self.autoScale) {
         lo = _samples[startIdx];
@@ -473,7 +492,7 @@ static UIColor *k93_colorForSemanticLevel(K93Theme *theme, K93SemanticLevel leve
             if (v > hi) hi = v;
         }
         double span = hi - lo;
-        if (span < 1e-6) {
+        if (!isfinite(span) || span < 1e-6) {
             lo -= 1.0;
             hi += 1.0;
         } else {
@@ -481,7 +500,7 @@ static UIColor *k93_colorForSemanticLevel(K93Theme *theme, K93SemanticLevel leve
             hi += span * 0.10;
         }
     }
-    double denom = (hi - lo > 1e-9) ? (hi - lo) : 1.0;
+    double denom = (isfinite(hi - lo) && (hi - lo) > 1e-9) ? (hi - lo) : 1.0;
     CGFloat topPad = 3.0f;
     CGFloat botY = ph - 2.0f;
     CGFloat usableH = MAX(4.0f, botY - topPad);
@@ -489,29 +508,44 @@ static UIColor *k93_colorForSemanticLevel(K93Theme *theme, K93SemanticLevel leve
     CGMutablePathRef lp = CGPathCreateMutable();
     CGMutablePathRef fp = CGPathCreateMutable();
 
-    CGFloat firstX = 0.0f;
-    CGFloat lastX = 0.0f;
-    for (NSUInteger i = 0; i < _count; i++) {
-        double v = _samples[(startIdx + i) % _cap];
-        double norm = (v - lo) / denom;
-        if (norm < 0.0) norm = 0.0;
+    if (_count == 1) {
+        double v = _samples[startIdx];
+        double norm = isfinite(v) ? ((v - lo) / denom) : 0.0;
+        if (!isfinite(norm) || norm < 0.0) norm = 0.0;
         if (norm > 1.0) norm = 1.0;
-        CGFloat x = (_count > 1) ? ((CGFloat)i / (CGFloat)(_count - 1)) * pw : pw;
         CGFloat y = botY - (CGFloat)norm * usableH;
-        if (i == 0) {
-            firstX = x;
-            CGPathMoveToPoint(lp, NULL, x, y);
-            CGPathMoveToPoint(fp, NULL, x, botY);
-            CGPathAddLineToPoint(fp, NULL, x, y);
-        } else {
-            CGPathAddLineToPoint(lp, NULL, x, y);
-            CGPathAddLineToPoint(fp, NULL, x, y);
+        CGPathMoveToPoint(lp, NULL, 0.0f, y);
+        CGPathAddLineToPoint(lp, NULL, pw, y);
+        CGPathMoveToPoint(fp, NULL, 0.0f, botY);
+        CGPathAddLineToPoint(fp, NULL, 0.0f, y);
+        CGPathAddLineToPoint(fp, NULL, pw, y);
+        CGPathAddLineToPoint(fp, NULL, pw, botY);
+        CGPathCloseSubpath(fp);
+    } else {
+        CGFloat firstX = 0.0f;
+        CGFloat lastX = 0.0f;
+        for (NSUInteger i = 0; i < _count; i++) {
+            double v = _samples[(startIdx + i) % _cap];
+            double norm = isfinite(v) ? ((v - lo) / denom) : 0.0;
+            if (!isfinite(norm) || norm < 0.0) norm = 0.0;
+            if (norm > 1.0) norm = 1.0;
+            CGFloat x = ((CGFloat)i / (CGFloat)(_count - 1)) * pw;
+            CGFloat y = botY - (CGFloat)norm * usableH;
+            if (i == 0) {
+                firstX = x;
+                CGPathMoveToPoint(lp, NULL, x, y);
+                CGPathMoveToPoint(fp, NULL, x, botY);
+                CGPathAddLineToPoint(fp, NULL, x, y);
+            } else {
+                CGPathAddLineToPoint(lp, NULL, x, y);
+                CGPathAddLineToPoint(fp, NULL, x, y);
+            }
+            lastX = x;
         }
-        lastX = x;
+        CGPathAddLineToPoint(fp, NULL, lastX, botY);
+        CGPathAddLineToPoint(fp, NULL, firstX, botY);
+        CGPathCloseSubpath(fp);
     }
-    CGPathAddLineToPoint(fp, NULL, lastX, botY);
-    CGPathAddLineToPoint(fp, NULL, firstX, botY);
-    CGPathCloseSubpath(fp);
 
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
@@ -581,6 +615,7 @@ static UIColor *k93_colorForSemanticLevel(K93Theme *theme, K93SemanticLevel leve
         _valueLabel.textAlignment = NSTextAlignmentCenter;
         _valueLabel.adjustsFontSizeToFitWidth = YES;
         _valueLabel.minimumScaleFactor = 0.7f;
+        _valueLabel.text = @"0%";
         [self addSubview:_valueLabel];
 
         _subtitleLabel = [[UILabel alloc] initWithFrame:CGRectZero];
@@ -634,14 +669,20 @@ static UIColor *k93_colorForSemanticLevel(K93Theme *theme, K93SemanticLevel leve
     [self updateProgressColor];
 
     if (animated) {
+        CAShapeLayer *pres = (CAShapeLayer *)self.progressLayer.presentationLayer;
+        CGFloat fromVal = pres ? pres.strokeEnd : self.progressLayer.strokeEnd;
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        self.progressLayer.strokeEnd = (CGFloat)value;
+        [CATransaction commit];
         CABasicAnimation *anim = [CABasicAnimation animationWithKeyPath:@"strokeEnd"];
-        anim.fromValue = @(self.progressLayer.strokeEnd);
+        anim.fromValue = @(fromVal);
         anim.toValue = @((CGFloat)value);
         anim.duration = 0.22;
         anim.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
-        self.progressLayer.strokeEnd = (CGFloat)value;
         [self.progressLayer addAnimation:anim forKey:@"k93ArcStroke"];
     } else {
+        [self.progressLayer removeAnimationForKey:@"k93ArcStroke"];
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
         self.progressLayer.strokeEnd = (CGFloat)value;
@@ -656,7 +697,10 @@ static UIColor *k93_colorForSemanticLevel(K93Theme *theme, K93SemanticLevel leve
     } else if (self.value >= self.warningThreshold) {
         col = self.theme.warningColor;
     }
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
     self.progressLayer.strokeColor = col.CGColor;
+    [CATransaction commit];
 }
 
 - (void)applyTheme:(K93Theme *)theme {
@@ -666,7 +710,10 @@ static UIColor *k93_colorForSemanticLevel(K93Theme *theme, K93SemanticLevel leve
     self.titleLabel.textColor = self.theme.mutedColor;
     self.valueLabel.textColor = self.theme.primaryOnGlassColor;
     self.subtitleLabel.textColor = self.theme.mutedColor;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
     self.trackLayer.strokeColor = self.theme.gridLineColor.CGColor;
+    [CATransaction commit];
     [self updateProgressColor];
 }
 
@@ -692,8 +739,13 @@ static UIColor *k93_colorForSemanticLevel(K93Theme *theme, K93SemanticLevel leve
                                                        startAngle:startAng
                                                          endAngle:endAng
                                                         clockwise:YES];
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        self.trackLayer.frame = self.bounds;
+        self.progressLayer.frame = self.bounds;
         self.trackLayer.path = arc.CGPath;
         self.progressLayer.path = arc.CGPath;
+        [CATransaction commit];
     }
 
     CGFloat labelW = MAX(48.0f, radius * 1.45f);
@@ -710,6 +762,10 @@ static UIColor *k93_colorForSemanticLevel(K93Theme *theme, K93SemanticLevel leve
 
 #pragma mark - K93DashboardGridView
 
+@protocol K93DashboardTopInsetProvider <NSObject>
+@property (nonatomic, assign, readonly) CGFloat topContentInset;
+@end
+
 @interface K93GridEntry : NSObject
 @property (nonatomic, strong) UIView *tileView;
 @property (nonatomic, assign) K93GridSpan landscapeSpan;
@@ -723,6 +779,10 @@ static UIColor *k93_colorForSemanticLevel(K93Theme *theme, K93SemanticLevel leve
 @interface K93DashboardGridView ()
 @property (nonatomic, strong, readwrite) UIScrollView *scrollView;
 @property (nonatomic, strong) NSMutableArray<K93GridEntry *> *entries;
+@property (nonatomic, assign, readwrite) UIEdgeInsets effectiveGridInsets;
+@property (nonatomic, assign, readwrite) BOOL isPortraitLayout;
+@property (nonatomic, assign) CGSize lastLayoutSize;
+@property (nonatomic, assign) BOOL lastLayoutWasPortrait;
 @end
 
 @implementation K93DashboardGridView
@@ -739,6 +799,14 @@ static UIColor *k93_colorForSemanticLevel(K93Theme *theme, K93SemanticLevel leve
         _rows = 8;
         _cellGap = 12.0f;
         _gridInsets = UIEdgeInsetsMake(16.0f, 16.0f, 16.0f, 16.0f);
+        _portraitGridInsets = _gridInsets;
+        _hasPortraitGridInsets = NO;
+        _topContentInset = 0.0f;
+        _automaticallyAdjustsForShellChrome = YES;
+        _effectiveGridInsets = _gridInsets;
+        _isPortraitLayout = NO;
+        _lastLayoutSize = CGSizeZero;
+        _lastLayoutWasPortrait = NO;
         _entries = [NSMutableArray array];
 
         _scrollView = [[UIScrollView alloc] initWithFrame:self.bounds];
@@ -761,6 +829,20 @@ static UIColor *k93_colorForSemanticLevel(K93Theme *theme, K93SemanticLevel leve
     [[NSNotificationCenter defaultCenter] removeObserver:self];
 }
 
+- (void)didMoveToSuperview {
+    [super didMoveToSuperview];
+    if (self.superview) {
+        [self setNeedsLayout];
+    }
+}
+
+- (void)didMoveToWindow {
+    [super didMoveToWindow];
+    if (self.window) {
+        [self setNeedsLayout];
+    }
+}
+
 - (void)handleThemeNotification:(NSNotification *)note {
     (void)note;
     [self applyTheme:[K93Theme currentTheme]];
@@ -771,18 +853,29 @@ static UIColor *k93_colorForSemanticLevel(K93Theme *theme, K93SemanticLevel leve
     for (K93GridEntry *e in self.entries) {
         [views addObject:e.tileView];
     }
-    return views;
+    return [views copy];
 }
 
 - (void)addTileView:(UIView *)tileView span:(K93GridSpan)span {
     if (!tileView) return;
-    K93GridEntry *e = [[K93GridEntry alloc] init];
+    K93GridEntry *existing = nil;
+    for (K93GridEntry *e in self.entries) {
+        if (e.tileView == tileView) {
+            existing = e;
+            break;
+        }
+    }
+    K93GridEntry *e = existing ?: [[K93GridEntry alloc] init];
     e.tileView = tileView;
     e.landscapeSpan = span;
     e.portraitSpan = span;
     e.hasCustomPortraitSpan = NO;
-    [self.entries addObject:e];
-    [self.scrollView addSubview:tileView];
+    if (!existing) {
+        [self.entries addObject:e];
+    }
+    if (tileView.superview != self.scrollView) {
+        [self.scrollView addSubview:tileView];
+    }
     if ([tileView respondsToSelector:@selector(applyTheme:)]) {
         [(id)tileView applyTheme:self.theme];
     }
@@ -793,13 +886,24 @@ static UIColor *k93_colorForSemanticLevel(K93Theme *theme, K93SemanticLevel leve
       landscapeSpan:(K93GridSpan)landscapeSpan
        portraitSpan:(K93GridSpan)portraitSpan {
     if (!tileView) return;
-    K93GridEntry *e = [[K93GridEntry alloc] init];
+    K93GridEntry *existing = nil;
+    for (K93GridEntry *e in self.entries) {
+        if (e.tileView == tileView) {
+            existing = e;
+            break;
+        }
+    }
+    K93GridEntry *e = existing ?: [[K93GridEntry alloc] init];
     e.tileView = tileView;
     e.landscapeSpan = landscapeSpan;
     e.portraitSpan = portraitSpan;
     e.hasCustomPortraitSpan = YES;
-    [self.entries addObject:e];
-    [self.scrollView addSubview:tileView];
+    if (!existing) {
+        [self.entries addObject:e];
+    }
+    if (tileView.superview != self.scrollView) {
+        [self.scrollView addSubview:tileView];
+    }
     if ([tileView respondsToSelector:@selector(applyTheme:)]) {
         [(id)tileView applyTheme:self.theme];
     }
@@ -834,6 +938,64 @@ static UIColor *k93_colorForSemanticLevel(K93Theme *theme, K93SemanticLevel leve
     [self setNeedsLayout];
 }
 
+- (void)setPortraitGridInsets:(UIEdgeInsets)portraitGridInsets {
+    _portraitGridInsets = portraitGridInsets;
+    _hasPortraitGridInsets = YES;
+    [self setNeedsLayout];
+}
+
+- (void)setHasPortraitGridInsets:(BOOL)hasPortraitGridInsets {
+    _hasPortraitGridInsets = hasPortraitGridInsets;
+    [self setNeedsLayout];
+}
+
+- (void)setTopContentInset:(CGFloat)topContentInset {
+    CGFloat clamped = MAX(0.0f, topContentInset);
+    if (fabs((double)(_topContentInset - clamped)) < 0.5) return;
+    _topContentInset = clamped;
+    [self setNeedsLayout];
+}
+
+- (void)setAutomaticallyAdjustsForShellChrome:(BOOL)automaticallyAdjustsForShellChrome {
+    if (_automaticallyAdjustsForShellChrome == automaticallyAdjustsForShellChrome) return;
+    _automaticallyAdjustsForShellChrome = automaticallyAdjustsForShellChrome;
+    [self setNeedsLayout];
+}
+
+- (CGFloat)detectedShellTopInset {
+    CGFloat found = 0.0f;
+    UIResponder *responder = self.nextResponder;
+    NSInteger hops = 0;
+    while (responder && hops < 16) {
+        if ([responder isKindOfClass:[UIViewController class]]) {
+            UIViewController *vc = (UIViewController *)responder;
+            NSInteger vcHops = 0;
+            while (vc && vcHops < 8) {
+                if ([vc respondsToSelector:@selector(topContentInset)]) {
+                    CGFloat inset = [(id<K93DashboardTopInsetProvider>)vc topContentInset];
+                    if (inset > 0.0f) {
+                        if (vc.isViewLoaded && [self isDescendantOfView:vc.view]) {
+                            CGRect myRectInVC = [self convertRect:self.bounds toView:vc.view];
+                            CGFloat overlap = inset - CGRectGetMinY(myRectInVC);
+                            if (overlap > found) {
+                                found = overlap;
+                            }
+                        } else if (inset > found) {
+                            found = inset;
+                        }
+                    }
+                }
+                vc = vc.parentViewController;
+                vcHops++;
+            }
+            break;
+        }
+        responder = responder.nextResponder;
+        hops++;
+    }
+    return MAX(0.0f, found);
+}
+
 - (void)applyTheme:(K93Theme *)theme {
     self.theme = theme ?: [K93Theme currentTheme];
     self.backgroundColor = self.theme.canvasColor;
@@ -854,13 +1016,36 @@ static UIColor *k93_colorForSemanticLevel(K93Theme *theme, K93SemanticLevel leve
 
     self.scrollView.frame = self.bounds;
     BOOL isPortrait = (h > w + 20.0f);
+    self.isPortraitLayout = isPortrait;
+
     NSInteger cols = MAX(1, self.columns);
     NSInteger rows = MAX(1, self.rows);
     CGFloat gap = floorf((float)MAX(0.0f, self.cellGap));
-    UIEdgeInsets ins = self.gridInsets;
+
+    UIEdgeInsets ins = (isPortrait && self.hasPortraitGridInsets) ? self.portraitGridInsets : self.gridInsets;
+    CGFloat shellTop = self.automaticallyAdjustsForShellChrome ? [self detectedShellTopInset] : 0.0f;
+    CGFloat minTop = MAX(self.topContentInset, shellTop);
+    if (minTop > 0.0f) {
+        CGFloat requiredTop = ceilf((float)minTop) + 4.0f;
+        if (ins.top < requiredTop) {
+            ins.top = requiredTop;
+        }
+    }
+    self.effectiveGridInsets = ins;
+
+    CGFloat scrollTopInset = MAX(0.0f, self.scrollView.contentInset.top);
+    CGFloat scrollBottomInset = MAX(0.0f, self.scrollView.contentInset.bottom);
+    CGFloat layoutTop = (scrollTopInset > 0.5f) ? MAX(16.0f, ins.top - scrollTopInset) : ins.top;
+
+    UIEdgeInsets indInsets = UIEdgeInsetsMake(MAX(ins.top, scrollTopInset), 0.0f,
+                                              MAX(ins.bottom, scrollBottomInset), 0.0f);
+    if (!UIEdgeInsetsEqualToEdgeInsets(self.scrollView.scrollIndicatorInsets, indInsets)) {
+        self.scrollView.scrollIndicatorInsets = indInsets;
+    }
 
     CGFloat innerW = MAX(60.0f, w - ins.left - ins.right);
-    CGFloat innerH = MAX(60.0f, h - ins.top - ins.bottom);
+    CGFloat visibleH = MAX(1.0f, h - scrollTopInset - scrollBottomInset);
+    CGFloat innerH = MAX(60.0f, visibleH - layoutTop - ins.bottom);
 
     /* Exact integer-aligned cell pitch */
     CGFloat colW = MAX(1.0f, floorf((float)((innerW - gap * (CGFloat)(cols - 1)) / (CGFloat)cols)));
@@ -872,7 +1057,7 @@ static UIColor *k93_colorForSemanticLevel(K93Theme *theme, K93SemanticLevel leve
     /* Re-center residual integer pixels horizontally */
     CGFloat usedW = colW * (CGFloat)cols + gap * (CGFloat)(cols - 1);
     CGFloat originX = ins.left + floorf((float)((innerW - usedW) * 0.5f));
-    CGFloat maxBottom = ins.top;
+    CGFloat maxBottom = layoutTop;
 
     for (K93GridEntry *e in self.entries) {
         K93GridSpan sp = (isPortrait && e.hasCustomPortraitSpan) ? e.portraitSpan : e.landscapeSpan;
@@ -882,19 +1067,41 @@ static UIColor *k93_colorForSemanticLevel(K93Theme *theme, K93SemanticLevel leve
         NSInteger rs = MAX(1, sp.rowSpan);
 
         CGFloat tx = originX + (CGFloat)c * (colW + gap);
-        CGFloat ty = ins.top + (CGFloat)r * (rowH + gap);
+        CGFloat ty = layoutTop + (CGFloat)r * (rowH + gap);
         CGFloat tw = (CGFloat)cs * colW + (CGFloat)(cs - 1) * gap;
         CGFloat th = (CGFloat)rs * rowH + (CGFloat)(rs - 1) * gap;
 
-        e.tileView.frame = CGRectMake(floorf((float)tx), floorf((float)ty),
-                                      floorf((float)tw), floorf((float)th));
+        CGRect newFrame = CGRectMake(floorf((float)tx), floorf((float)ty),
+                                     floorf((float)tw), floorf((float)th));
+        if (!CGRectEqualToRect(e.tileView.frame, newFrame)) {
+            e.tileView.frame = newFrame;
+            [e.tileView setNeedsLayout];
+        }
         CGFloat b = ty + th;
         if (b > maxBottom) maxBottom = b;
     }
 
-    CGFloat contentH = MAX(h, maxBottom + ins.bottom);
+    CGFloat contentH = MAX(visibleH, maxBottom + ins.bottom);
     self.scrollView.contentSize = CGSizeMake(w, contentH);
-    self.scrollView.scrollEnabled = (contentH > h + 2.0f);
+    BOOL canScroll = (contentH > visibleH + 2.0f);
+    self.scrollView.scrollEnabled = canScroll;
+
+    BOOL orientationChanged = (self.lastLayoutSize.width > 0.0f && self.lastLayoutWasPortrait != isPortrait);
+    CGFloat minOffsetY = -scrollTopInset;
+    CGFloat maxOffsetY = MAX(minOffsetY, contentH - h + scrollBottomInset);
+    CGFloat curY = self.scrollView.contentOffset.y;
+    if (!canScroll || orientationChanged) {
+        if (fabs((double)(curY - minOffsetY)) > 0.5) {
+            self.scrollView.contentOffset = CGPointMake(0.0f, minOffsetY);
+        }
+    } else {
+        CGFloat clampedY = MAX(minOffsetY, MIN(maxOffsetY, curY));
+        if (fabs((double)(curY - clampedY)) > 0.5) {
+            self.scrollView.contentOffset = CGPointMake(0.0f, clampedY);
+        }
+    }
+    self.lastLayoutSize = CGSizeMake(w, h);
+    self.lastLayoutWasPortrait = isPortrait;
 }
 
 @end

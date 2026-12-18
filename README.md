@@ -1,4 +1,4 @@
-# K93ApplianceKit v1.0.0
+# K93ApplianceKit v1.1.0
 
 **Universal C99 + Objective-C SDK, armv7 static library sysroot, build system, scaffolder, and showcase app for turning the 2012 Apple iPad 2 (`iPad2,4` / `K93aAP`, jailbroken iOS 8.4.1) into 60-FPS, sub-40 MB RSS modern hardware appliances.**
 
@@ -29,7 +29,7 @@
 +-----------------------------------------------------------------------------+
 | Layer 5: Zero-FBO 60-FPS UI & CoreText Widgets                              |
 |   K93Theme / K93ThemeTokens (5 WCAG 2.1 themes) | K93GlassAssetFactory      |
-|   K93OverlayViewController (Alert/Menu/NumberPicker/TextInput/Toast)        |
+|   K93OverlayViewController (Alert/Menu/NumberPicker/TextInput/Creds/Toast)  |
 |   K93RichTextView + K93MarkdownRenderer (md4c)  | K93DashboardGridView 12x8 |
 |   K93KeyboardAccessoryBar + K93HardwareKeyRouter                            |
 +-----------------------------------------------------------------------------+
@@ -82,7 +82,7 @@ Artifacts produced:
 - `build/libK93ApplianceKit.a` -- compiled `armv7` static SDK archive
 - `build/libK93ThirdParty.a` -- compiled `armv7` static `yyjson` + `md4c` + `libvterm` + `miniz`
 - `build/K93KitDemo.app` -- signed reference showcase & self-test app
-- `$HOME/k93a-out/k93-appliance-kit/org.olekkut.k93kitdemo_1.0.0_iphoneos-arm.deb`
+- `$HOME/k93a-out/k93-appliance-kit/org.olekkut.k93kitdemo_1.1.0_iphoneos-arm.deb`
 
 ### 3. Run All Host C99 Unit Tests, Static Gates, and Scaffolder Smoke Test
 

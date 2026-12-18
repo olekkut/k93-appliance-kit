@@ -288,6 +288,53 @@ typedef NS_ENUM(NSInteger, K93AlertButtonStyle) {
 
 @compatibility_alias K93ThemedPromptController K93TextInputSheetController;
 
+#pragma mark - K93CredentialsPromptSheet
+
+/*
+ * K93CredentialsPromptSheet
+ * Reusable interactive authentication / PIN prompt overlay for K93ApplianceKit
+ * apps. Supports optional username field, secure password or numeric PIN entry,
+ * visible theme-calibrated error banner, "Remember credentials" toggle, and
+ * automatic keyboard-overlap card repositioning across all 5 K93 themes.
+ */
+@interface K93CredentialsPromptSheet : K93OverlayViewController
+
+@property (nonatomic, copy, nullable) NSString *promptTitle;
+@property (nonatomic, copy, nullable) NSString *errorBannerText;
+@property (nonatomic, assign) BOOL showUsernameField;
+@property (nonatomic, copy, nullable) NSString *usernamePlaceholder;
+@property (nonatomic, copy, nullable) NSString *passwordPlaceholder;
+@property (nonatomic, copy, nullable) NSString *initialUsername;
+@property (nonatomic, assign) BOOL rememberCredentials;
+@property (nonatomic, assign) BOOL showRememberToggle;
+@property (nonatomic, copy) NSString *confirmTitle;
+@property (nonatomic, copy) NSString *cancelTitle;
+@property (nonatomic, assign) UIKeyboardType passwordKeyboardType;
+@property (nonatomic, assign) BOOL securePasswordEntry;
+@property (nonatomic, assign) CGFloat preferredWidth; /* default 400.0 */
+
+@property (nonatomic, strong, readonly, nullable) UITextField *usernameTextField;
+@property (nonatomic, strong, readonly) UITextField *passwordTextField;
+@property (nonatomic, strong, readonly) UISwitch *rememberSwitch;
+
+@property (nonatomic, copy, nullable) void (^onSubmit)(NSString *username, NSString *password, BOOL remember);
+@property (nonatomic, copy, nullable) void (^onCancel)(void);
+
++ (instancetype)presentFrom:(UIViewController *)presenter
+                      title:(nullable NSString *)title
+                errorBanner:(nullable NSString *)errorBanner
+          showUsernameField:(BOOL)showUsernameField
+            initialUsername:(nullable NSString *)initialUsername
+        passwordPlaceholder:(nullable NSString *)passwordPlaceholder
+         showRememberToggle:(BOOL)showRememberToggle
+          rememberDefaultOn:(BOOL)rememberDefaultOn
+               confirmTitle:(nullable NSString *)confirmTitle
+                      theme:(nullable K93Theme *)theme
+                   onSubmit:(void (^)(NSString *username, NSString *password, BOOL remember))onSubmit
+                   onCancel:(nullable void (^)(void))onCancel;
+
+@end
+
 #pragma mark - K93WheelRollerView
 
 /*

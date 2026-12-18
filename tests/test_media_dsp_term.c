@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "audio/K93DSP.h"
+#include "gpu/K93GLESFramebufferMath.h"
 #include "gpu/K93TerminalCore.h"
 #include "video/K93H264Parser.h"
 
@@ -387,10 +388,131 @@ static void test_dsp(void) {
           "PCM float->s16 maps NaN->0 and clamps +-Inf");
 }
 
+/* =========================================================================
+ * 4. K93GLESFramebufferMath (RGB565, Odd-Width Packing, renderedContentRect)
+ * ========================================================================= */
+
+static void test_gles_framebuffer_math(void) {
+    CHECK(k93_gles_bytes_per_pixel(K93_GLES_PIXFMT_RGBA8) == 4u, "RGBA8 bpp == 4");
+    CHECK(k93_gles_bytes_per_pixel(K93_GLES_PIXFMT_BGRA8) == 4u, "BGRA8 bpp == 4");
+    CHECK(k93_gles_bytes_per_pixel(K93_GLES_PIXFMT_RGB565) == 2u, "RGB565 bpp == 2");
+    CHECK(k93_gles_bytes_per_pixel(99) == 0u && k93_gles_bytes_per_pixel(-1) == 0u,
+          "invalid pixelFormat bpp == 0");
+
+    CHECK(k93_gles_unpack_alignment(K93_GLES_PIXFMT_RGBA8) == 4, "RGBA8 unpack alignment == 4");
+    CHECK(k93_gles_unpack_alignment(K93_GLES_PIXFMT_BGRA8) == 4, "BGRA8 unpack alignment == 4");
+    CHECK(k93_gles_unpack_alignment(K93_GLES_PIXFMT_RGB565) == 2, "RGB565 unpack alignment == 2");
+    CHECK(k93_gles_unpack_alignment(42) == 0, "invalid pixelFormat unpack alignment == 0");
+
+    /* Fast path: tightly packed odd-width RGB565 performs zero copy & zero alloc */
+    uint8_t *scratch = NULL;
+    size_t scratch_cap = 0u;
+    uint16_t tight13[13 * 5];
+    for (size_t i = 0u; i < 13u * 5u; ++i) {
+        tight13[i] = (uint16_t)(0x1000u + i);
+    }
+    const void *up_ptr = NULL;
+    CHECK(k93_gles_pack_dirty_rows(tight13, 13u * 2u, 5u, 13u * 2u, &scratch, &scratch_cap, &up_ptr) == 0 &&
+          up_ptr == tight13 && scratch == NULL && scratch_cap == 0u,
+          "tight odd-width RGB565 fast path zero-alloc");
+    CHECK(k93_gles_pack_dirty_rows(tight13, 13u * 2u, 5u, 0u, &scratch, &scratch_cap, &up_ptr) == 0 &&
+          up_ptr == tight13 && scratch == NULL && scratch_cap == 0u,
+          "stride==0 odd-width RGB565 fast path zero-alloc");
+
+    /* Padded stride odd-width RGB565 (13x7 with stride=64 and 0xEE canary bytes) */
+    uint8_t padded[7 * 64];
+    memset(padded, 0xEE, sizeof(padded));
+    for (size_t y = 0u; y < 7u; ++y) {
+        for (size_t x = 0u; x < 26u; ++x) {
+            padded[y * 64u + x] = (uint8_t)((y * 31u + x) & 0x7Fu);
+        }
+    }
+    CHECK(k93_gles_pack_dirty_rows(padded, 26u, 7u, 64u, &scratch, &scratch_cap, &up_ptr) == 0 &&
+          up_ptr == scratch && scratch != NULL && scratch_cap == 182u,
+          "odd-width RGB565 row packing allocates exact 182B");
+
+    int pack_exact = 1;
+    const uint8_t *packed_u8 = (const uint8_t *)up_ptr;
+    for (size_t y = 0u; y < 7u; ++y) {
+        for (size_t x = 0u; x < 26u; ++x) {
+            uint8_t expect = (uint8_t)((y * 31u + x) & 0x7Fu);
+            if (packed_u8[y * 26u + x] != expect) {
+                pack_exact = 0;
+            }
+        }
+    }
+    CHECK(pack_exact, "odd-width RGB565 packed bytes exact with zero canary/OOB bleed");
+
+    /* Steady-state reuse: 100 smaller/equal dirty rects must perform zero realloc */
+    uint8_t *saved_ptr = scratch;
+    size_t saved_cap = scratch_cap;
+    int zero_realloc = 1;
+    for (int iter = 0; iter < 100; ++iter) {
+        size_t w = (size_t)(1 + (iter % 13));
+        size_t h = (size_t)(1 + (iter % 7));
+        if (k93_gles_pack_dirty_rows(padded, w * 2u, h, 64u, &scratch, &scratch_cap, &up_ptr) != 0 ||
+            scratch != saved_ptr || scratch_cap != saved_cap) {
+            zero_realloc = 0;
+            break;
+        }
+    }
+    CHECK(zero_realloc, "100 steady-state dirty-rect packs reuse scratch buffer with zero realloc");
+
+    /* Reject invalid stride & overflow cleanly without clobbering scratch */
+    CHECK(k93_gles_pack_dirty_rows(padded, 26u, 7u, 24u, &scratch, &scratch_cap, &up_ptr) == -1,
+          "pack rejects stride < row_bytes");
+    CHECK(k93_gles_pack_dirty_rows(padded, 26u, SIZE_MAX, 64u, &scratch, &scratch_cap, &up_ptr) == -1,
+          "pack rejects size_t overflow");
+    CHECK(scratch == saved_ptr && scratch_cap == saved_cap,
+          "rejected pack calls preserve scratch buffer");
+    free(scratch);
+    scratch = NULL;
+    scratch_cap = 0u;
+
+    /* renderedContentRect: 1440x900 (16:10) inside 1024x768 (4:3 landscape) */
+    K93GLESRectD land = { 0.0, 0.0, 1024.0, 768.0 };
+    K93GLESRectD r_land = k93_gles_rendered_content_rect(land, 1440, 900, 1, 1.0, 0.0, 0.0);
+    CHECK(fabs(r_land.x - 0.0) < 1e-6 && fabs(r_land.y - 64.0) < 1e-6 &&
+          fabs(r_land.width - 1024.0) < 1e-6 && fabs(r_land.height - 640.0) < 1e-6,
+          "1440x900 in 1024x768 -> {0, 64, 1024, 640}");
+
+    /* renderedContentRect: 1440x900 inside 768x1024 (portrait) */
+    K93GLESRectD port = { 0.0, 0.0, 768.0, 1024.0 };
+    K93GLESRectD r_port = k93_gles_rendered_content_rect(port, 1440, 900, 1, 1.0, 0.0, 0.0);
+    CHECK(fabs(r_port.x - 0.0) < 1e-6 && fabs(r_port.y - 272.0) < 1e-6 &&
+          fabs(r_port.width - 768.0) < 1e-6 && fabs(r_port.height - 480.0) < 1e-6,
+          "1440x900 in 768x1024 -> {0, 272, 768, 480}");
+
+    /* renderedContentRect: 768x1024 pillarboxed inside 1024x768 */
+    K93GLESRectD r_pillar = k93_gles_rendered_content_rect(land, 768, 1024, 1, 1.0, 0.0, 0.0);
+    CHECK(fabs(r_pillar.x - 224.0) < 1e-6 && fabs(r_pillar.y - 0.0) < 1e-6 &&
+          fabs(r_pillar.width - 576.0) < 1e-6 && fabs(r_pillar.height - 768.0) < 1e-6,
+          "768x1024 in 1024x768 -> {224, 0, 576, 768}");
+
+    /* renderedContentRect: zoom=2.0 + pan=(0.25, -0.5) matches OpenGL NDC Y-flip */
+    K93GLESRectD r_zp = k93_gles_rendered_content_rect(land, 1024, 768, 1, 2.0, 0.25, -0.5);
+    CHECK(fabs(r_zp.x - (-384.0)) < 1e-6 && fabs(r_zp.y - (-192.0)) < 1e-6 &&
+          fabs(r_zp.width - 2048.0) < 1e-6 && fabs(r_zp.height - 1536.0) < 1e-6,
+          "zoom=2.0 pan=(0.25,-0.5) exact NDC-to-UIKit transform");
+
+    /* fit_aspect=0 fills full bounds; non-zero origin preserved */
+    K93GLESRectD off_bounds = { 10.0, 20.0, 1024.0, 768.0 };
+    K93GLESRectD r_stretch = k93_gles_rendered_content_rect(off_bounds, 1440, 900, 0, 1.0, 0.0, 0.0);
+    CHECK(fabs(r_stretch.x - 10.0) < 1e-6 && fabs(r_stretch.y - 20.0) < 1e-6 &&
+          fabs(r_stretch.width - 1024.0) < 1e-6 && fabs(r_stretch.height - 768.0) < 1e-6,
+          "fit_aspect=0 fills exact offset bounds");
+
+    /* Invalid/empty bounds return zero rect */
+    K93GLESRectD empty_b = { 0.0, 0.0, 0.0, 768.0 };
+    K93GLESRectD r_empty = k93_gles_rendered_content_rect(empty_b, 1440, 900, 1, 1.0, 0.0, 0.0);
+    CHECK(r_empty.width == 0.0 && r_empty.height == 0.0, "empty bounds returns zero rect");
+}
+
 int main(void) {
     test_terminal_core();
     test_h264_parser_ts_rtp();
     test_dsp();
+    test_gles_framebuffer_math();
     printf("test_media_dsp_term: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

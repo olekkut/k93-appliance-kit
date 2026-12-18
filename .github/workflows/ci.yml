@@ -1,0 +1,157 @@
+name: K93ApplianceKit Host CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  c99-unit-tests:
+    name: Pure-C99 Unit Tests (${{ matrix.compiler }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [clang, gcc]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install host C99 toolchain and SQLite headers
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            ${{ matrix.compiler }} \
+            libsqlite3-dev \
+            python3
+
+      - name: Verify umbrella header K93ApplianceKit.h as strict pure C99
+        run: |
+          TMPD="$(mktemp -d)"
+          trap 'rm -rf "$TMPD"' EXIT
+          cat > "$TMPD/umbrella_c99_check.c" << 'EOF'
+          #include "K93ApplianceKit.h"
+          int k93_ci_umbrella_ver(void) {
+              return K93_APPLIANCE_KIT_VERSION_MAJOR * 10000
+                   + K93_APPLIANCE_KIT_VERSION_MINOR * 100
+                   + K93_APPLIANCE_KIT_VERSION_PATCH;
+          }
+          EOF
+          ${{ matrix.compiler }} -std=c99 -Wall -Wextra -Werror -O2 -DHAVE_MBEDTLS=0 \
+            -Iinclude -Isrc -Ithird_party -Ithird_party/miniz \
+            -Ithird_party/yyjson -Ithird_party/md4c -Ithird_party/libvterm/include \
+            -c "$TMPD/umbrella_c99_check.c" -o "$TMPD/umbrella_c99_check.o"
+
+      - name: Run all pure-C99 host test suites (${{ matrix.compiler }})
+        run: |
+          python3 tests/run_host_tests.py \
+            --compiler ${{ matrix.compiler }} \
+            --skip-gates \
+            --skip-scaffold
+
+  static-privacy-ios8-gates:
+    name: Static, Privacy, iOS 8 API & Pure-C99 Boundary Gates
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install clang, gcc, and SQLite headers
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            clang \
+            gcc \
+            libsqlite3-dev \
+            python3
+
+      - name: Run K93ApplianceKit 10-gate verifier (Gates 1-8 & 10)
+        run: |
+          python3 scripts/k93_gates.py --repo .
+
+      - name: Run v2.0.0 static API and contract checks
+        run: |
+          python3 tests/run_host_tests.py --skip-c99 --skip-gates --skip-scaffold
+
+  scaffolder-and-tooling-smoke:
+    name: Scaffolder Templates, HIL Auditor & Sysroot Script Smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Python, Shell & Plist syntax verification
+        run: |
+          python3 -m py_compile \
+            scripts/k93-new-app.py \
+            scripts/k93_gates.py \
+            scripts/hil_verify.py \
+            tests/run_host_tests.py \
+            resources/generate_icons.py
+          bash -n sysroot/scripts/verify_sysroot.sh
+          bash -n sysroot/scripts/build_optional_libs.sh
+          bash -n packaging/DEBIAN/postinst
+          bash -n packaging/DEBIAN/postrm
+          python3 -c "import plistlib, pathlib; plistlib.loads(pathlib.Path('resources/Info.plist').read_bytes())"
+
+      - name: Run HIL verifier self-check (JSONL redaction & dry-run)
+        run: |
+          python3 scripts/hil_verify.py --self-check
+
+      - name: Verify optional sysroot build recipes (dry-run)
+        run: |
+          ./sysroot/scripts/build_optional_libs.sh --list
+          ./sysroot/scripts/build_optional_libs.sh --dry-run \
+            zstd wasm3 tinysoundfont pocketpy libsodium libssh libcurl libjpeg-turbo picoc
+
+      - name: Smoke-test all scaffolder templates + static/privacy gates
+        run: |
+          set -euo pipefail
+          TMPD="$(mktemp -d)"
+          trap 'rm -rf "$TMPD"' EXIT
+          for tpl in shell dashboard terminal kiosk; do
+            APP_NAME="K93Ci${tpl^}"
+            APP_PKG="org.olekkut.k93ci${tpl}"
+            APP_DIR="$TMPD/$tpl"
+            echo "=== Scaffolding template: $tpl ==="
+            python3 scripts/k93-new-app.py \
+              --name "$APP_NAME" \
+              --pkg "$APP_PKG" \
+              --out "$APP_DIR" \
+              --template "$tpl" \
+              --with-telemetry \
+              --with-secret-store \
+              --with-discovery \
+              --kit-dir "$PWD"
+            test -f "$APP_DIR/Makefile"
+            test -f "$APP_DIR/packaging/DEBIAN/control"
+            test -f "$APP_DIR/resources/Info.plist"
+            test -f "$APP_DIR/resources/Icon-76.png"
+            python3 -c "import plistlib, pathlib, sys; plistlib.loads(pathlib.Path(sys.argv[1]).read_bytes())" "$APP_DIR/resources/Info.plist"
+            python3 scripts/k93_gates.py --repo "$APP_DIR" --kit-dir "$PWD" --skip-c99-compile
+          done
+          echo "=== Scaffolding minimal opt-out template (--without-telemetry --without-secret-store) ==="
+          MIN_DIR="$TMPD/minimal"
+          python3 scripts/k93-new-app.py \
+            --name K93CiMinimal \
+            --pkg org.olekkut.k93ciminimal \
+            --out "$MIN_DIR" \
+            --template shell \
+            --without-telemetry \
+            --without-secret-store \
+            --kit-dir "$PWD"
+          python3 -c "import plistlib, pathlib, sys; plistlib.loads(pathlib.Path(sys.argv[1]).read_bytes())" "$MIN_DIR/resources/Info.plist"
+          python3 scripts/k93_gates.py --repo "$MIN_DIR" --kit-dir "$PWD" --skip-c99-compile
+          echo "ALL SCAFFOLD TEMPLATES GENERATED AND PASSED STATIC/PRIVACY GATES!"

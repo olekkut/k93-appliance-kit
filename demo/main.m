@@ -1,4 +1,5 @@
 #import <UIKit/UIKit.h>
+#import <K93ApplianceKit.h>
 #import <stdlib.h>
 #import <string.h>
 
@@ -21,6 +22,18 @@ int main(int argc, char *argv[]) {
         }
 
         if (selfTestMode || previewDir.length > 0) {
+            K93TelemetryRecorder *telemetry =
+                [K93TelemetryRecorder configureSharedRecorderWithAppName:@"K93KitDemo"
+                                                              appVersion:@K93_APPLIANCE_KIT_VERSION_STRING
+                                                           baseDirectory:nil];
+            [telemetry startSessionWithMetadata:@{
+                @"mode": @"cli",
+                @"sdk": @K93_APPLIANCE_KIT_VERSION_STRING,
+                @"self_test": @(selfTestMode),
+                @"render_previews": @(previewDir.length > 0)
+            }];
+            [[K93NetClient sharedClient] attachTelemetryRecorder:telemetry];
+
             int rc = 0;
             if (selfTestMode) {
                 rc = [K93KitSelfTest runSelfTest];
@@ -29,6 +42,10 @@ int main(int argc, char *argv[]) {
             if (previewDir.length > 0) {
                 prc = [K93KitSelfTest renderPreviewsToDirectory:previewDir window:nil];
             }
+            [telemetry endSessionWithReason:@"cli_exit" metadata:@{
+                @"self_test_rc": @(rc),
+                @"preview_rc": @(prc)
+            }];
             return (rc == 0 && prc == 0) ? 0 : 1;
         }
 

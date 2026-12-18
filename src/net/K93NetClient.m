@@ -1,4 +1,5 @@
 #import "net/K93NetClient.h"
+#import "runtime/K93TelemetryRecorder.h"
 
 #include "core/K93Crypto.h"
 #include "core/K93SQLite.h"
@@ -16,14 +17,19 @@
 #include <sys/time.h>
 #include <unistd.h>
 
-NSString * const K93NetErrorDomain                 = @"org.olekkut.k93kit.net";
+NSString * const K93NetErrorDomain                   = @"org.olekkut.k93kit.net";
 NSString * const K93NetCABundleDidChangeNotification = @"K93NetCABundleDidChangeNotification";
-NSString * const K93NetCustomCABundleURLKey        = @"k93kit_custom_ca_bundle_url";
+NSString * const K93NetCustomCABundleURLKey          = @"k93kit_custom_ca_bundle_url";
 
-static NSString * const kK93DefaultUserAgent       = @"K93ApplianceKit/1.0 (iPad2; iOS 8.4.1)";
-static const size_t kK93MaxInMemoryBodyBytes       = 16u * 1024u * 1024u;
-static const size_t kK93MaxDecompressedBodyBytes   = 16u * 1024u * 1024u;
-static const NSUInteger kK93MaxSSECoalesceBytes    = 256u * 1024u;
+static NSString * const kK93DefaultUserAgent         = @"K93ApplianceKit/2.0 (iPad2; iOS 8.4.1)";
+static const size_t kK93MaxInMemoryBodyBytes         = 16u * 1024u * 1024u;
+static const size_t kK93MaxDecompressedBodyBytes     = 16u * 1024u * 1024u;
+static const NSUInteger kK93MaxSSECoalesceBytes      = 256u * 1024u;
+
+static NSString * const kK93MemCoordTierNote         = @"K93MemoryCoordinatorDidTriggerTierNotification";
+static NSString * const kK93MemCoordTierKey          = @"tier";
+static NSString * const kK93AppMemWarningNote        = @"UIApplicationDidReceiveMemoryWarningNotification";
+static NSString * const kK93AppDidEnterBgNote        = @"UIApplicationDidEnterBackgroundNotification";
 
 #pragma mark - Helpers
 
@@ -38,6 +44,12 @@ static uint64_t k93_now_ms_net(void) {
     struct timeval tv;
     if (gettimeofday(&tv, NULL) != 0) return 0u;
     return (uint64_t)tv.tv_sec * 1000u + (uint64_t)(tv.tv_usec / 1000);
+}
+
+static uint32_t k93_elapsed_ms_net(uint64_t startMs, uint64_t endMs) {
+    if (endMs <= startMs) return 0u;
+    uint64_t diff = endMs - startMs;
+    return (diff > (uint64_t)UINT32_MAX) ? UINT32_MAX : (uint32_t)diff;
 }
 
 static uint32_t k93_clamp_timeout_ms(NSTimeInterval sec, uint32_t defaultMs) {
@@ -93,6 +105,7 @@ static K93NetRequest *k93_snapshot_request(K93NetRequest *req) {
     snap.allowSelfSigned = req.allowSelfSigned;
     snap.pinnedSHA256Hex = req.pinnedSHA256Hex ? [req.pinnedSHA256Hex copy] : nil;
     snap.progressBlock = req.progressBlock ? [req.progressBlock copy] : nil;
+    snap.disableKeepAlive = req.disableKeepAlive;
     return snap;
 }
 
@@ -229,6 +242,76 @@ static NSError *k93_netError(NSInteger code, NSString *msg) {
 @end
 
 @implementation K93NetResponse
+@end
+
+@implementation K93NetTelemetryEvent
+
+- (instancetype)init {
+    self = [super init];
+    if (self) {
+        _method = @"";
+        _scheme = @"";
+        _host = @"";
+        _path = @"/";
+    }
+    return self;
+}
+
+- (NSDictionary<NSString *, id> *)toJSONDictionary {
+    NSString *kindStr = @"http";
+    if (self.kind == K93NetTelemetryKindDownload) kindStr = @"download";
+    else if (self.kind == K93NetTelemetryKindSSE) kindStr = @"sse";
+    else if (self.kind == K93NetTelemetryKindWebSocket) kindStr = @"websocket";
+    else if (self.kind == K93NetTelemetryKindMQTT) kindStr = @"mqtt";
+
+    return @{
+        @"kind": kindStr,
+        @"method": self.method ?: @"",
+        @"scheme": self.scheme ?: @"",
+        @"host": self.host ?: @"",
+        @"port": @(self.port),
+        @"path": self.path ?: @"/",
+        @"statusCode": @(self.statusCode),
+        @"errorCode": @(self.errorCode),
+        @"osErrno": @(self.osErrno),
+        @"mbedtlsError": @(self.mbedtlsError),
+        @"errorDetail": self.errorDetail ?: @"",
+        @"dnsMs": @(self.dnsMs),
+        @"tcpMs": @(self.tcpMs),
+        @"tlsMs": @(self.tlsMs),
+        @"ttfbMs": @(self.ttfbMs),
+        @"totalMs": @(self.totalMs),
+        @"usedTLS": @(self.usedTLS),
+        @"reusedConnection": @(self.reusedConnection),
+        @"tlsSessionResumed": @(self.tlsSessionResumed),
+        @"tlsVersion": self.tlsVersion ?: @"",
+        @"tlsCipher": self.tlsCipher ?: @"",
+        @"bytesReceived": @(self.bytesReceived)
+    };
+}
+
+@end
+
+@implementation K93NetPoolStatistics
+
+- (NSDictionary<NSString *, id> *)toJSONDictionary {
+    return @{
+        @"idleConnections": @(self.idleConnections),
+        @"maxIdleConnections": @(self.maxIdleConnections),
+        @"idleTTLSeconds": @(self.idleTTLSeconds),
+        @"poolHits": @(self.poolHits),
+        @"poolMisses": @(self.poolMisses),
+        @"poolReleases": @(self.poolReleases),
+        @"poolEvictions": @(self.poolEvictions),
+        @"poolExpirations": @(self.poolExpirations),
+        @"poolStaleEvictions": @(self.poolStaleEvictions),
+        @"cachedTLSSessions": @(self.cachedTLSSessions),
+        @"tlsSessionHits": @(self.tlsSessionHits),
+        @"tlsSessionMisses": @(self.tlsSessionMisses),
+        @"tlsSessionStores": @(self.tlsSessionStores)
+    };
+}
+
 @end
 
 @implementation K93NetSSEEvent
@@ -371,6 +454,44 @@ static NSError *k93_netError(NSInteger code, NSString *msg) {
 static NSString *g_k93_certs_dir = nil;
 static K93SharedCAHolder *g_k93_ca_holder = nil;
 static uint64_t g_k93_ca_gen = 0u;
+static NSHashTable *g_k93_live_clients = nil;
+
+static id k93_net_clients_lock(void) {
+    static NSObject *lock = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        lock = [[NSObject alloc] init];
+    });
+    return lock;
+}
+
+static void k93_register_live_client(K93NetClient *client) {
+    if (!client) return;
+    @synchronized(k93_net_clients_lock()) {
+        if (!g_k93_live_clients) {
+            g_k93_live_clients = [NSHashTable weakObjectsHashTable];
+        }
+        [g_k93_live_clients addObject:client];
+    }
+}
+
+static void k93_unregister_live_client(K93NetClient *client) {
+    if (!client) return;
+    @synchronized(k93_net_clients_lock()) {
+        [g_k93_live_clients removeObject:client];
+    }
+}
+
+static void k93_drain_all_live_clients(void) {
+    NSArray<K93NetClient *> *snapshot = nil;
+    @synchronized(k93_net_clients_lock()) {
+        snapshot = g_k93_live_clients ? [g_k93_live_clients allObjects] : nil;
+    }
+    for (K93NetClient *c in snapshot) {
+        [c drainConnectionPool];
+        [c clearTLSSessionCache];
+    }
+}
 
 static id k93_net_ca_lock(void) {
     static NSObject *lock = nil;
@@ -403,15 +524,21 @@ static NSString *k93_effective_certs_dir(void) {
     }
 }
 
-static K93SharedCAHolder *k93_acquire_ca_holder(void) {
+static K93SharedCAHolder *k93_acquire_ca_holder_with_gen(uint64_t *outGen) {
     @synchronized(k93_net_ca_lock()) {
-        if (g_k93_ca_holder) return g_k93_ca_holder;
+        if (g_k93_ca_holder) {
+            if (outGen) *outGen = g_k93_ca_gen;
+            return g_k93_ca_holder;
+        }
     }
     @synchronized(k93_net_ca_reload_lock()) {
         NSString *dir = nil;
         uint64_t gen = 0u;
         @synchronized(k93_net_ca_lock()) {
-            if (g_k93_ca_holder) return g_k93_ca_holder;
+            if (g_k93_ca_holder) {
+                if (outGen) *outGen = g_k93_ca_gen;
+                return g_k93_ca_holder;
+            }
             dir = g_k93_certs_dir.length > 0 ? g_k93_certs_dir : k93_default_certs_dir();
             gen = g_k93_ca_gen;
         }
@@ -420,9 +547,32 @@ static K93SharedCAHolder *k93_acquire_ca_holder(void) {
             if (!g_k93_ca_holder && g_k93_ca_gen == gen) {
                 g_k93_ca_holder = fresh;
             }
+            if (outGen) *outGen = g_k93_ca_gen;
             return g_k93_ca_holder ?: fresh;
         }
     }
+}
+
+static uint64_t k93_current_ca_gen(void) {
+    @synchronized(k93_net_ca_lock()) {
+        return g_k93_ca_gen;
+    }
+}
+
+static K93SharedCAHolder *k93_acquire_ca_holder(void) {
+    return k93_acquire_ca_holder_with_gen(NULL);
+}
+
+typedef struct {
+    bool has_event;
+    K93StreamTelemetryEvent last_event;
+} k93_net_stream_tcap_t;
+
+static void k93_net_stream_tcap_cb(const K93StreamTelemetryEvent *ev, void *user_ctx) {
+    k93_net_stream_tcap_t *cap = (k93_net_stream_tcap_t *)user_ctx;
+    if (!cap || !ev) return;
+    cap->has_event = true;
+    cap->last_event = *ev;
 }
 
 #pragma mark - Fingerprint Pinning Callback Bridge
@@ -636,11 +786,13 @@ static int k93_client_body_cb(const uint8_t *data, size_t len, void *user_ctx) {
             dispatch_time_t when = dispatch_time(DISPATCH_TIME_NOW, (int64_t)(intervalSec * (double)NSEC_PER_SEC));
             __weak typeof(self) weakSelf = self;
             dispatch_after(when, dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
-                __strong typeof(weakSelf) strongSelf = weakSelf;
-                if (!strongSelf) return;
-                @synchronized(strongSelf) {
-                    if (strongSelf.cancelled || strongSelf.flushGen != scheduledGen) return;
-                    [strongSelf flushLocked];
+                @autoreleasepool {
+                    __strong typeof(weakSelf) strongSelf = weakSelf;
+                    if (!strongSelf) return;
+                    @synchronized(strongSelf) {
+                        if (strongSelf.cancelled || strongSelf.flushGen != scheduledGen) return;
+                        [strongSelf flushLocked];
+                    }
                 }
             });
         }
@@ -990,7 +1142,14 @@ typedef NS_ENUM(NSInteger, K93MQTTOutboundKind) {
 
 #pragma mark - K93NetClient
 
-@interface K93NetClient ()
+@interface K93NetClient () {
+    K93StreamPool *_streamPool;
+    K93TLSSessionCache *_sessionCache;
+    BOOL _keepAliveEnabled;
+    NSUInteger _maxIdleConnections;
+    NSTimeInterval _idleConnectionTTLSeconds;
+    BOOL _sessionResumptionEnabled;
+}
 @property (nonatomic, strong) dispatch_queue_t netQueue;
 @end
 
@@ -1010,8 +1169,216 @@ typedef NS_ENUM(NSInteger, K93MQTTOutboundKind) {
     if (self) {
         _userAgent = kK93DefaultUserAgent;
         _netQueue = dispatch_queue_create("org.olekkut.k93kit.net", DISPATCH_QUEUE_CONCURRENT);
+        _keepAliveEnabled = YES;
+        _maxIdleConnections = K93_STREAM_POOL_DEFAULT_MAX_IDLE;
+        _idleConnectionTTLSeconds = (NSTimeInterval)K93_STREAM_POOL_DEFAULT_IDLE_TTL_MS / 1000.0;
+        _sessionResumptionEnabled = YES;
+        _streamPool = k93_stream_pool_create(K93_STREAM_POOL_DEFAULT_MAX_IDLE,
+                                             K93_STREAM_POOL_DEFAULT_IDLE_TTL_MS);
+        _sessionCache = k93_tls_session_cache_create(K93_TLS_SESSION_CACHE_DEFAULT_MAX_ENTRIES,
+                                                     K93_TLS_SESSION_CACHE_DEFAULT_TTL_SEC);
+
+        NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+        [nc addObserver:self
+               selector:@selector(k93_handleCABundleDidChange:)
+                   name:K93NetCABundleDidChangeNotification
+                 object:nil];
+        [nc addObserver:self
+               selector:@selector(k93_handleMemoryCoordinatorTier:)
+                   name:kK93MemCoordTierNote
+                 object:nil];
+        [nc addObserver:self
+               selector:@selector(k93_handleSystemMemoryWarning:)
+                   name:kK93AppMemWarningNote
+                 object:nil];
+        [nc addObserver:self
+               selector:@selector(k93_handleDidEnterBackground:)
+                   name:kK93AppDidEnterBgNote
+                 object:nil];
+        k93_register_live_client(self);
     }
     return self;
+}
+
+- (void)dealloc {
+    k93_unregister_live_client(self);
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+    /* Always drain & free pooled streams BEFORE freeing the session cache they may reference */
+    if (_streamPool) {
+        k93_stream_pool_free(_streamPool);
+        _streamPool = NULL;
+    }
+    if (_sessionCache) {
+        k93_tls_session_cache_free(_sessionCache);
+        _sessionCache = NULL;
+    }
+}
+
+- (void)k93_handleCABundleDidChange:(NSNotification *)note {
+    (void)note;
+    [self drainConnectionPool];
+    [self clearTLSSessionCache];
+}
+
+- (void)k93_handleMemoryCoordinatorTier:(NSNotification *)note {
+    NSInteger tier = [note.userInfo[kK93MemCoordTierKey] integerValue];
+    if (tier >= 1) {
+        [self drainConnectionPool];
+    }
+    if (tier >= 2) {
+        [self clearTLSSessionCache];
+    }
+}
+
+- (void)k93_handleSystemMemoryWarning:(NSNotification *)note {
+    (void)note;
+    [self drainConnectionPool];
+    [self clearTLSSessionCache];
+}
+
+- (void)k93_handleDidEnterBackground:(NSNotification *)note {
+    (void)note;
+    [self drainConnectionPool];
+}
+
+- (BOOL)keepAliveEnabled {
+    @synchronized(self) {
+        return _keepAliveEnabled;
+    }
+}
+
+- (void)setKeepAliveEnabled:(BOOL)keepAliveEnabled {
+    BOOL shouldDrain = NO;
+    @synchronized(self) {
+        _keepAliveEnabled = keepAliveEnabled;
+        if (!keepAliveEnabled) shouldDrain = YES;
+    }
+    if (shouldDrain) {
+        [self drainConnectionPool];
+    }
+}
+
+- (NSUInteger)maxIdleConnections {
+    @synchronized(self) {
+        return _maxIdleConnections;
+    }
+}
+
+- (void)setMaxIdleConnections:(NSUInteger)maxIdleConnections {
+    NSUInteger clamped = maxIdleConnections > 64u ? 64u : maxIdleConnections;
+    uint32_t ttlMs = K93_STREAM_POOL_DEFAULT_IDLE_TTL_MS;
+    @synchronized(self) {
+        _maxIdleConnections = clamped;
+        ttlMs = k93_clamp_timeout_ms(_idleConnectionTTLSeconds, K93_STREAM_POOL_DEFAULT_IDLE_TTL_MS);
+    }
+    if (_streamPool) {
+        k93_stream_pool_set_limits(_streamPool, (size_t)clamped, ttlMs);
+    }
+}
+
+- (NSTimeInterval)idleConnectionTTLSeconds {
+    @synchronized(self) {
+        return _idleConnectionTTLSeconds;
+    }
+}
+
+- (void)setIdleConnectionTTLSeconds:(NSTimeInterval)idleConnectionTTLSeconds {
+    NSTimeInterval eff = (isfinite(idleConnectionTTLSeconds) && idleConnectionTTLSeconds > 0.0)
+                             ? idleConnectionTTLSeconds
+                             : 30.0;
+    if (eff < 1.0) eff = 1.0;
+    if (eff > 600.0) eff = 600.0;
+    NSUInteger maxIdle = K93_STREAM_POOL_DEFAULT_MAX_IDLE;
+    @synchronized(self) {
+        _idleConnectionTTLSeconds = eff;
+        maxIdle = _maxIdleConnections;
+    }
+    if (_streamPool) {
+        k93_stream_pool_set_limits(_streamPool, (size_t)maxIdle, (uint32_t)(eff * 1000.0));
+    }
+}
+
+- (BOOL)sessionResumptionEnabled {
+    @synchronized(self) {
+        return _sessionResumptionEnabled;
+    }
+}
+
+- (void)setSessionResumptionEnabled:(BOOL)sessionResumptionEnabled {
+    BOOL shouldClear = NO;
+    @synchronized(self) {
+        _sessionResumptionEnabled = sessionResumptionEnabled;
+        if (!sessionResumptionEnabled) shouldClear = YES;
+    }
+    if (shouldClear) {
+        [self clearTLSSessionCache];
+    }
+}
+
+- (NSUInteger)drainConnectionPool {
+    return _streamPool ? (NSUInteger)k93_stream_pool_drain(_streamPool) : 0u;
+}
+
+- (NSUInteger)pruneExpiredConnections {
+    return _streamPool ? (NSUInteger)k93_stream_pool_prune_expired(_streamPool) : 0u;
+}
+
+- (void)clearTLSSessionCache {
+    if (_sessionCache) {
+        k93_tls_session_cache_clear(_sessionCache);
+    }
+}
+
+- (K93NetPoolStatistics *)poolStatistics {
+    K93NetPoolStatistics *stats = [[K93NetPoolStatistics alloc] init];
+    K93StreamPoolStats ps;
+    k93_stream_pool_stats(_streamPool, &ps);
+    stats.idleConnections = (NSUInteger)ps.idle_count;
+    stats.maxIdleConnections = (NSUInteger)ps.max_idle;
+    stats.idleTTLSeconds = (NSTimeInterval)ps.idle_ttl_ms / 1000.0;
+    stats.poolHits = ps.hits;
+    stats.poolMisses = ps.misses;
+    stats.poolReleases = ps.releases;
+    stats.poolEvictions = ps.evictions;
+    stats.poolExpirations = ps.expirations;
+    stats.poolStaleEvictions = ps.stale_evictions;
+
+    K93TLSSessionCacheStats ss;
+    k93_tls_session_cache_stats(_sessionCache, &ss);
+    stats.cachedTLSSessions = (NSUInteger)ss.entry_count;
+    stats.tlsSessionHits = ss.hits;
+    stats.tlsSessionMisses = ss.misses;
+    stats.tlsSessionStores = ss.stores;
+    return stats;
+}
+
+- (void)attachTelemetryRecorder:(nullable K93TelemetryRecorder *)recorder {
+    self.telemetryRecorder = recorder;
+}
+
+- (void)k93_emitTelemetryEvent:(K93NetTelemetryEvent *)ev {
+    if (!ev) return;
+    K93NetTelemetryHandlerBlock handler = self.telemetryHandler;
+    if (handler) {
+        handler(ev);
+    }
+    K93TelemetryRecorder *rec = self.telemetryRecorder;
+    if (rec) {
+        NSString *stage = @"http";
+        if (ev.kind == K93NetTelemetryKindDownload) stage = @"download";
+        else if (ev.kind == K93NetTelemetryKindSSE) stage = @"sse";
+        else if (ev.kind == K93NetTelemetryKindWebSocket) stage = @"websocket";
+        else if (ev.kind == K93NetTelemetryKindMQTT) stage = @"mqtt";
+        [rec recordNetworkStage:stage
+                      subsystem:@"K93NetClient"
+                           host:ev.host
+                           port:ev.port
+                     durationMs:(double)ev.totalMs
+                      errorCode:(int32_t)ev.errorCode
+                       sysErrno:(int32_t)ev.osErrno
+                         detail:ev.errorDetail
+                         fields:[ev toJSONDictionary]];
+    }
 }
 
 + (NSString *)defaultUserAgent {
@@ -1086,6 +1453,7 @@ typedef NS_ENUM(NSInteger, K93MQTTOutboundKind) {
 }
 
 + (BOOL)reloadTrustedCABundle {
+    NS_VALID_UNTIL_END_OF_SCOPE K93SharedCAHolder *previousHolder = nil;
     @synchronized(k93_net_ca_reload_lock()) {
         NSString *dir = nil;
         @synchronized(k93_net_ca_lock()) {
@@ -1096,10 +1464,13 @@ typedef NS_ENUM(NSInteger, K93MQTTOutboundKind) {
             return NO;
         }
         @synchronized(k93_net_ca_lock()) {
+            previousHolder = g_k93_ca_holder;
             g_k93_ca_holder = fresh;
             g_k93_ca_gen++;
         }
     }
+    /* Synchronously drain all pooled sockets & TLS sessions while previousHolder is still retained */
+    k93_drain_all_live_clients();
     dispatch_async(dispatch_get_main_queue(), ^{
         [[NSNotificationCenter defaultCenter] postNotificationName:K93NetCABundleDidChangeNotification object:nil];
     });
@@ -1212,11 +1583,28 @@ typedef NS_ENUM(NSInteger, K93MQTTOutboundKind) {
 
 #pragma mark - Core Sync HTTP Execution over K93TLSStream + K93HTTPParser
 
+static NSString *k93_stream_error_message(int crc, const k93_net_stream_tcap_t *tcap) {
+    NSString *base = (crc == K93_STREAM_ERR_TLS_VERIFY)   ? @"TLS certificate verification failed"
+                   : (crc == K93_STREAM_ERR_TLS_PIN)      ? @"TLS certificate pin mismatch"
+                   : (crc == K93_STREAM_ERR_TLS_MISMATCH) ? @"TLS/plaintext protocol mismatch"
+                   : (crc == K93_STREAM_ERR_TIMEOUT)      ? @"Connection timed out"
+                   : (crc == K93_STREAM_ERR_RESOLVE)      ? @"DNS resolution failed"
+                   : [NSString stringWithFormat:@"Connection failed (%d)", crc];
+    if (tcap && tcap->has_event && tcap->last_event.error_detail[0] != '\0') {
+        NSString *det = k93_string_from_cstr_lossy(tcap->last_event.error_detail);
+        if (det.length > 0 && ![base isEqualToString:det]) {
+            return [NSString stringWithFormat:@"%@: %@", base, det];
+        }
+    }
+    return base;
+}
+
 - (K93NetResponse *)executeRequestSync:(K93NetRequest *)req
                               destPath:(nullable NSString *)destPath
                   allowSchemeDowngrade:(BOOL)allowDowngrade
                                   task:(K93NetTask *)task {
-    NS_VALID_UNTIL_END_OF_SCOPE K93SharedCAHolder *caHolder = k93_acquire_ca_holder();
+    uint64_t caGen = 0u;
+    NS_VALID_UNTIL_END_OF_SCOPE K93SharedCAHolder *caHolder = k93_acquire_ca_holder_with_gen(&caGen);
     K93NetResponse *resp = [[K93NetResponse alloc] init];
 
     NSString *currentURLStr = req.urlString ?: @"";
@@ -1225,6 +1613,7 @@ typedef NS_ENUM(NSInteger, K93MQTTOutboundKind) {
         req.headers ? [req.headers mutableCopy] : [NSMutableDictionary dictionary];
     NSData *currentBody = req.body;
     NS_VALID_UNTIL_END_OF_SCOPE K93NetProgressBlock progressCopy = [req.progressBlock copy];
+    K93NetTelemetryKind telKind = (destPath.length > 0) ? K93NetTelemetryKindDownload : K93NetTelemetryKindHTTP;
 
     if (req.username.length > 0 || req.password.length > 0) {
         BOOL hasAuth = NO;
@@ -1240,6 +1629,7 @@ typedef NS_ENUM(NSInteger, K93MQTTOutboundKind) {
                                                 req.password.UTF8String,
                                                 basic, sizeof(basic));
             if (brc != K93_HTTP_OK) {
+                k93_net_secure_zero(basic, sizeof(basic));
                 resp.error = k93_netError(brc, @"Failed encoding Basic Auth credentials");
                 return resp;
             }
@@ -1256,6 +1646,7 @@ typedef NS_ENUM(NSInteger, K93MQTTOutboundKind) {
             return resp;
         }
 
+        uint64_t hopStartMs = k93_now_ms_net();
         resp = [[K93NetResponse alloc] init];
         resp.finalURLString = currentURLStr;
 
@@ -1271,12 +1662,6 @@ typedef NS_ENUM(NSInteger, K93MQTTOutboundKind) {
             return resp;
         }
 
-        K93TLSStreamConfig tlsCfg;
-        k93_tls_config_init(&tlsCfg, parsed.is_tls);
-        tlsCfg.allow_self_signed = req.allowSelfSigned ? true : false;
-        tlsCfg.timeout_ms = k93_clamp_timeout_ms(req.timeoutSeconds, 20000u);
-        tlsCfg.shared_ca = caHolder.caContext;
-
         k93_pin_ctx_t pinCtx;
         memset(&pinCtx, 0, sizeof(pinCtx));
         if (parsed.is_tls) {
@@ -1285,28 +1670,30 @@ typedef NS_ENUM(NSInteger, K93MQTTOutboundKind) {
                 resp.error = pinErr;
                 return resp;
             }
-            tlsCfg.fingerprint_cb = k93_pin_verify_cb;
-            tlsCfg.fingerprint_ctx = &pinCtx;
         }
 
-        K93TLSStream *stream = NULL;
-        int crc = k93_stream_connect(parsed.host, parsed.port, &tlsCfg, &stream);
-        if (crc != K93_STREAM_OK || !stream) {
-            NSString *msg = (crc == K93_STREAM_ERR_TLS_VERIFY) ? @"TLS certificate verification failed"
-                          : (crc == K93_STREAM_ERR_TLS_PIN)    ? @"TLS certificate pin mismatch"
-                          : (crc == K93_STREAM_ERR_TIMEOUT)    ? @"Connection timed out"
-                          : [NSString stringWithFormat:@"Connection failed (%d)", crc];
-            resp.error = k93_netError(crc, msg);
-            return resp;
+        char authTag[96];
+        snprintf(authTag, sizeof(authTag), "ca%llu|%s",
+                 (unsigned long long)caGen,
+                 (parsed.is_tls && pinCtx.has_expected) ? pinCtx.expected_hex : "nopin");
+
+        BOOL usePool = (self.keepAliveEnabled && !req.disableKeepAlive && self.maxIdleConnections > 0u);
+        char poolKey[320];
+        if (usePool) {
+            if (k93_stream_pool_make_key(parsed.host,
+                                         parsed.port,
+                                         parsed.is_tls,
+                                         req.allowSelfSigned ? true : false,
+                                         authTag,
+                                         poolKey,
+                                         sizeof(poolKey)) != K93_STREAM_OK) {
+                usePool = NO;
+            }
         }
 
-        [task setTrackedFD:k93_stream_get_fd(stream)];
-        resp.tlsVersion = [NSString stringWithUTF8String:k93_stream_get_tls_version(stream)];
-        if (pinCtx.observed_hex[0] != '\0') {
-            resp.peerCertSHA256Hex = [NSString stringWithUTF8String:pinCtx.observed_hex];
-        }
+        uint32_t timeoutMs = k93_clamp_timeout_ms(req.timeoutSeconds, 20000u);
 
-        /* Build HTTP/1.1 request */
+        /* Build HTTP/1.1 request bytes once per hop (reusable across stale-socket retry) */
         NSString *hostHdr = k93_format_host_header(&parsed);
         NSString *target = parsed.query[0] != '\0'
             ? [NSString stringWithFormat:@"%s?%s", parsed.path, parsed.query]
@@ -1314,14 +1701,16 @@ typedef NS_ENUM(NSInteger, K93MQTTOutboundKind) {
         NSString *uaProp = self.userAgent;
         NSString *ua = uaProp.length > 0 ? uaProp : kK93DefaultUserAgent;
         NSString *ae = (req.acceptGzip && destPath.length == 0) ? @"gzip, deflate" : @"identity";
+        NSString *connHdr = usePool ? @"keep-alive" : @"close";
 
         NSMutableString *reqStr = [NSMutableString stringWithFormat:
-            @"%@ %@ HTTP/1.1\r\nHost: %@\r\nUser-Agent: %@\r\nAccept-Encoding: %@\r\nConnection: close\r\n",
+            @"%@ %@ HTTP/1.1\r\nHost: %@\r\nUser-Agent: %@\r\nAccept-Encoding: %@\r\nConnection: %@\r\n",
             k93_stripHeaderCTL(currentMethod),
             k93_stripHeaderCTL(target),
             k93_stripHeaderCTL(hostHdr),
             k93_stripHeaderCTL(ua),
-            ae];
+            ae,
+            connHdr];
 
         for (NSString *k in currentHeaders) {
             NSString *ck = k93_stripHeaderCTL(k);
@@ -1333,135 +1722,476 @@ typedef NS_ENUM(NSInteger, K93MQTTOutboundKind) {
         }
         if (currentBody.length > 0) {
             [reqStr appendFormat:@"Content-Length: %lu\r\n", (unsigned long)currentBody.length];
+        } else if ([currentMethod isEqualToString:@"POST"] ||
+                   [currentMethod isEqualToString:@"PUT"] ||
+                   [currentMethod isEqualToString:@"PATCH"]) {
+            [reqStr appendString:@"Content-Length: 0\r\n"];
         }
         [reqStr appendString:@"\r\n"];
-
         NSData *hdrData = [reqStr dataUsingEncoding:NSUTF8StringEncoding];
-        int wrc = k93_stream_write_all(stream, hdrData.bytes, hdrData.length);
-        if (wrc == K93_STREAM_OK && currentBody.length > 0) {
-            wrc = k93_stream_write_all(stream, currentBody.bytes, currentBody.length);
-        }
-        if (wrc != K93_STREAM_OK) {
-            [task setTrackedFD:-1];
-            k93_stream_close(stream);
-            resp.error = k93_netError(wrc, @"Failed writing HTTP request");
-            return resp;
-        }
 
-        /* Read & parse response */
-        static volatile unsigned long g_k93_dl_seq = 0UL;
-        NSString *tmpPath = nil;
-        if (destPath.length > 0) {
-            unsigned long seq = __sync_add_and_fetch(&g_k93_dl_seq, 1UL);
-            tmpPath = [destPath stringByAppendingFormat:@".tmp.%d.%lu", (int)getpid(), seq];
-        }
-        FILE *outFP = NULL;
-        NS_VALID_UNTIL_END_OF_SCOPE NSMutableData *bodyAcc =
-            (destPath.length > 0) ? nil : [NSMutableData data];
-
-        k93_client_body_ctx_t bctx;
-        memset(&bctx, 0, sizeof(bctx));
-        bctx.body_acc = bodyAcc;
-        bctx.expected = -1;
-        bctx.progress = progressCopy;
-
-        K93HTTPParser hp;
-        k93_http_parser_init(&hp, false, k93_client_body_cb, &bctx);
-        k93_http_parser_set_limits(&hp, 64u * 1024u,
-                                   destPath.length > 0 ? (256u * 1024u * 1024u) : kK93MaxInMemoryBodyBytes);
-
-        uint8_t rbuf[16384];
-        int prc = K93_HTTP_INCOMPLETE;
-        BOOL hdrProcessed = NO;
         BOOL shouldRedirect = NO;
         NSString *redirectTarget = nil;
+        K93NetTelemetryEvent *telEv = [[K93NetTelemetryEvent alloc] init];
+        telEv.kind = telKind;
+        telEv.method = currentMethod;
+        telEv.scheme = k93_string_from_cstr_lossy(parsed.scheme);
+        telEv.host = k93_string_from_cstr_lossy(parsed.host);
+        telEv.port = parsed.port;
+        telEv.path = k93_string_from_cstr_lossy(parsed.path);
+        telEv.usedTLS = parsed.is_tls ? YES : NO;
 
-        while (prc == K93_HTTP_INCOMPLETE) {
-            if ([task isCancelled]) {
-                prc = K93_HTTP_ERR_ABORTED;
-                break;
-            }
-            ssize_t got = k93_stream_read(stream, rbuf, sizeof(rbuf));
-            if (got == 0) {
-                prc = k93_http_parser_finish_eof(&hp);
-                break;
-            }
-            if (got < 0) {
-                prc = K93_HTTP_ERR_SYNTAX;
-                break;
-            }
+        /* Attempt up to twice when a pooled Keep-Alive socket turns out to be stale/closed by peer */
+        for (int attempt = 0; attempt < 2; attempt++) {
+            resp.statusCode = 0;
+            resp.headers = @{};
+            resp.body = nil;
+            resp.error = nil;
+            resp.tlsVersion = nil;
+            resp.tlsCipher = nil;
+            resp.peerCertSHA256Hex = nil;
+            resp.reusedConnection = NO;
+            resp.tlsSessionResumed = NO;
+            resp.dnsMs = 0u;
+            resp.tcpMs = 0u;
+            resp.tlsMs = 0u;
+            resp.ttfbMs = 0u;
+            resp.totalMs = 0u;
+            pinCtx.observed_hex[0] = '\0';
 
-            size_t off = 0u;
-            while (off < (size_t)got && prc == K93_HTTP_INCOMPLETE) {
-                if (!hdrProcessed) {
-                    size_t cons = 0u;
-                    prc = k93_http_parser_feed(&hp, rbuf + off, 1u, &cons);
-                    off += (cons > 0u ? cons : 1u);
-                    if (hp.msg.headers_complete) {
-                        hdrProcessed = YES;
-                        resp.statusCode = hp.msg.status_code;
-                        bctx.expected = hp.msg.content_length;
+            K93TLSStream *stream = NULL;
+            BOOL reusedConn = NO;
+            k93_net_stream_tcap_t tcap;
+            memset(&tcap, 0, sizeof(tcap));
 
-                        NSMutableDictionary<NSString *, NSString *> *hdict =
-                            [NSMutableDictionary dictionaryWithCapacity:hp.msg.header_count];
-                        for (size_t i = 0u; i < hp.msg.header_count; i++) {
-                            NSString *k = k93_string_from_cstr_lossy(hp.msg.headers[i].name).lowercaseString;
-                            NSString *v = k93_string_from_cstr_lossy(hp.msg.headers[i].value);
-                            if (k.length > 0 && v) hdict[k] = v;
-                        }
-                        resp.headers = hdict;
-
-                        if (k93_isRedirectCode(resp.statusCode) &&
-                            hdict[@"location"].length > 0 &&
-                            hop < maxHops) {
-                            NSURL *baseURL = [NSURL URLWithString:currentURLStr];
-                            NSURL *resolved = [NSURL URLWithString:hdict[@"location"] relativeToURL:baseURL];
-                            if (resolved.absoluteString.length > 0) {
-                                redirectTarget = resolved.absoluteString;
-                                shouldRedirect = YES;
-                                prc = K93_HTTP_OK;
-                                break;
-                            }
-                        }
-
-                        if ([currentMethod isEqualToString:@"HEAD"]) {
-                            prc = K93_HTTP_OK;
-                            break;
-                        }
-
-                        if (tmpPath && resp.statusCode >= 200 && resp.statusCode < 300) {
-                            outFP = fopen(tmpPath.fileSystemRepresentation, "wb");
-                            if (!outFP) {
-                                bctx.write_failed = YES;
-                                prc = K93_HTTP_ERR_ABORTED;
-                                break;
-                            }
-                            bctx.out_fp = outFP;
-                        }
-                    }
-                } else {
-                    size_t cons = 0u;
-                    prc = k93_http_parser_feed(&hp, rbuf + off, (size_t)got - off, &cons);
-                    off += cons;
-                    if (cons == 0u) break;
+            if (attempt == 0 && usePool && _streamPool) {
+                stream = k93_stream_pool_acquire(_streamPool, poolKey);
+                if (stream) {
+                    reusedConn = YES;
+                    (void)k93_stream_set_timeout(stream, timeoutMs);
                 }
             }
-        }
 
-        [task setTrackedFD:-1];
-        k93_stream_close(stream);
+            if (!stream) {
+                K93TLSStreamConfig tlsCfg;
+                k93_tls_config_init(&tlsCfg, parsed.is_tls);
+                tlsCfg.allow_self_signed = req.allowSelfSigned ? true : false;
+                tlsCfg.timeout_ms = timeoutMs;
+                tlsCfg.shared_ca = caHolder.caContext;
+                tlsCfg.telemetry_cb = k93_net_stream_tcap_cb;
+                tlsCfg.telemetry_ctx = &tcap;
+                if (parsed.is_tls) {
+                    if (pinCtx.has_expected) {
+                        /* Pinned requests verify the live leaf cert on every handshake;
+                         * keep-alive pooling still reuses verified pinned connections. */
+                        tlsCfg.fingerprint_cb = k93_pin_verify_cb;
+                        tlsCfg.fingerprint_ctx = &pinCtx;
+                    } else if (self.sessionResumptionEnabled && _sessionCache) {
+                        tlsCfg.session_cache = _sessionCache;
+                        tlsCfg.session_cache_tag = authTag;
+                    }
+                }
 
-        if (outFP) {
-            BOOL flushOK = (fflush(outFP) == 0);
-            if (flushOK && fsync(fileno(outFP)) != 0) flushOK = NO;
-            if (fclose(outFP) != 0) flushOK = NO;
-            if (!flushOK) bctx.write_failed = YES;
+                int crc = k93_stream_connect(parsed.host, parsed.port, &tlsCfg, &stream);
+                if (crc != K93_STREAM_OK || !stream) {
+                    NSString *msg = k93_stream_error_message(crc, &tcap);
+                    resp.error = k93_netError(crc, msg);
+                    if (tcap.has_event) {
+                        resp.dnsMs = tcap.last_event.dns_ms;
+                        resp.tcpMs = tcap.last_event.tcp_ms;
+                        resp.tlsMs = tcap.last_event.tls_ms;
+                        telEv.osErrno = tcap.last_event.os_errno;
+                        telEv.mbedtlsError = tcap.last_event.mbedtls_err;
+                    }
+                    resp.totalMs = k93_elapsed_ms_net(hopStartMs, k93_now_ms_net());
+                    telEv.errorCode = crc;
+                    telEv.errorDetail = msg;
+                    telEv.dnsMs = resp.dnsMs;
+                    telEv.tcpMs = resp.tcpMs;
+                    telEv.tlsMs = resp.tlsMs;
+                    telEv.totalMs = resp.totalMs;
+                    [self k93_emitTelemetryEvent:telEv];
+                    return resp;
+                }
+                /* Detach stack-scoped telemetry callback before stream can enter pool */
+                k93_stream_set_telemetry_cb(stream, NULL, NULL);
+            }
+
+            [task setTrackedFD:k93_stream_get_fd(stream)];
+            resp.reusedConnection = reusedConn;
+            resp.tlsVersion = k93_string_from_cstr_lossy(k93_stream_get_tls_version(stream));
+            const char *cipherC = k93_stream_get_tls_cipher(stream);
+            resp.tlsCipher = (cipherC && cipherC[0] != '\0') ? k93_string_from_cstr_lossy(cipherC) : nil;
+
+            if (!reusedConn) {
+                K93StreamMetrics sm;
+                if (k93_stream_get_metrics(stream, &sm)) {
+                    resp.dnsMs = sm.dns_ms;
+                    resp.tcpMs = sm.tcp_ms;
+                    resp.tlsMs = sm.tls_ms;
+                    resp.tlsSessionResumed = sm.session_resumed ? YES : NO;
+                }
+            } else {
+                resp.dnsMs = 0u;
+                resp.tcpMs = 0u;
+                resp.tlsMs = 0u;
+                resp.tlsSessionResumed = NO;
+            }
+
+            uint8_t peerFp[32];
+            if (pinCtx.observed_hex[0] != '\0') {
+                resp.peerCertSHA256Hex = [NSString stringWithUTF8String:pinCtx.observed_hex];
+            } else if (k93_stream_get_peer_sha256(stream, peerFp)) {
+                char hex[65];
+                if (k93_hex_encode(peerFp, 32u, hex, sizeof(hex)) == 0) {
+                    resp.peerCertSHA256Hex = [NSString stringWithUTF8String:hex];
+                }
+            }
+
+            BOOL methodIdempotentForRetry =
+                ([currentMethod isEqualToString:@"GET"] ||
+                 [currentMethod isEqualToString:@"HEAD"] ||
+                 [currentMethod isEqualToString:@"OPTIONS"] ||
+                 [currentMethod isEqualToString:@"PUT"] ||
+                 [currentMethod isEqualToString:@"DELETE"]);
+
+            uint64_t reqSendMs = k93_now_ms_net();
+            int wrc = k93_stream_write_all(stream, hdrData.bytes, hdrData.length);
+            if (wrc == K93_STREAM_OK && currentBody.length > 0) {
+                wrc = k93_stream_write_all(stream, currentBody.bytes, currentBody.length);
+            }
+            if (wrc != K93_STREAM_OK) {
+                int wErrno = k93_stream_last_errno(stream);
+                int wMbed = k93_stream_last_mbedtls_error(stream);
+                NSString *wErrStr = k93_string_from_cstr_lossy(k93_stream_last_error(stream));
+                [task setTrackedFD:-1];
+                k93_stream_close(stream);
+                if (reusedConn && attempt == 0 && methodIdempotentForRetry && ![task isCancelled]) {
+                    continue; /* Stale pooled socket failed on write: retry idempotent request once on fresh socket */
+                }
+                NSString *msg = (wErrStr.length > 0)
+                    ? [NSString stringWithFormat:@"Failed writing HTTP request: %@", wErrStr]
+                    : @"Failed writing HTTP request";
+                resp.error = k93_netError(wrc, msg);
+                resp.totalMs = k93_elapsed_ms_net(hopStartMs, k93_now_ms_net());
+                telEv.errorCode = wrc;
+                telEv.osErrno = wErrno;
+                telEv.mbedtlsError = wMbed;
+                telEv.errorDetail = msg;
+                telEv.reusedConnection = reusedConn;
+                telEv.tlsSessionResumed = resp.tlsSessionResumed;
+                telEv.tlsVersion = resp.tlsVersion;
+                telEv.tlsCipher = resp.tlsCipher;
+                telEv.dnsMs = resp.dnsMs;
+                telEv.tcpMs = resp.tcpMs;
+                telEv.tlsMs = resp.tlsMs;
+                telEv.totalMs = resp.totalMs;
+                [self k93_emitTelemetryEvent:telEv];
+                return resp;
+            }
+
+            /* Read & parse response */
+            static volatile unsigned long g_k93_dl_seq = 0UL;
+            NSString *tmpPath = nil;
+            if (destPath.length > 0) {
+                unsigned long seq = __sync_add_and_fetch(&g_k93_dl_seq, 1UL);
+                tmpPath = [destPath stringByAppendingFormat:@".tmp.%d.%lu", (int)getpid(), seq];
+            }
+            FILE *outFP = NULL;
+            NS_VALID_UNTIL_END_OF_SCOPE NSMutableData *bodyAcc =
+                (destPath.length > 0) ? nil : [NSMutableData data];
+
+            k93_client_body_ctx_t bctx;
+            memset(&bctx, 0, sizeof(bctx));
+            bctx.body_acc = bodyAcc;
+            bctx.expected = -1;
+            bctx.progress = progressCopy;
+
+            K93HTTPParser hp;
+            k93_http_parser_init(&hp, false, k93_client_body_cb, &bctx);
+            hp.forbid_body = [currentMethod isEqualToString:@"HEAD"] ? true : false;
+            k93_http_parser_set_limits(&hp, 64u * 1024u,
+                                       destPath.length > 0 ? (256u * 1024u * 1024u) : kK93MaxInMemoryBodyBytes);
+
+            uint8_t rbuf[16384];
+            int prc = K93_HTTP_INCOMPLETE;
+            BOOL hdrProcessed = NO;
+            BOOL retryStale = NO;
+            BOOL gotFirstByte = NO;
+            size_t totalRawRead = 0u;
+            size_t leftoverBytes = 0u;
+            int readErrno = 0;
+            int readMbedErr = 0;
+            NSString *readErrDetail = nil;
+
+            while (prc == K93_HTTP_INCOMPLETE) {
+                @autoreleasepool {
+                    if ([task isCancelled]) {
+                        prc = K93_HTTP_ERR_ABORTED;
+                        break;
+                    }
+                    ssize_t got = k93_stream_read(stream, rbuf, sizeof(rbuf));
+                    if (got == 0) {
+                        if (totalRawRead == 0u && reusedConn && attempt == 0 &&
+                            methodIdempotentForRetry && ![task isCancelled]) {
+                            retryStale = YES;
+                            break;
+                        }
+                        prc = k93_http_parser_finish_eof(&hp);
+                        break;
+                    }
+                    if (got < 0) {
+                        readErrno = k93_stream_last_errno(stream);
+                        readMbedErr = k93_stream_last_mbedtls_error(stream);
+                        readErrDetail = k93_string_from_cstr_lossy(k93_stream_last_error(stream));
+                        if (totalRawRead == 0u && reusedConn && attempt == 0 &&
+                            methodIdempotentForRetry && ![task isCancelled] &&
+                            got != K93_STREAM_ERR_TIMEOUT) {
+                            retryStale = YES;
+                            break;
+                        }
+                        prc = (got == K93_STREAM_ERR_TIMEOUT) ? K93_STREAM_ERR_TIMEOUT : K93_HTTP_ERR_SYNTAX;
+                        break;
+                    }
+
+                    if (!gotFirstByte) {
+                        gotFirstByte = YES;
+                        resp.ttfbMs = k93_elapsed_ms_net(reqSendMs, k93_now_ms_net());
+                    }
+                    totalRawRead += (size_t)got;
+
+                    size_t off = 0u;
+                    while (off < (size_t)got && prc == K93_HTTP_INCOMPLETE) {
+                        if (!hdrProcessed) {
+                            size_t cons = 0u;
+                            prc = k93_http_parser_feed(&hp, rbuf + off, 1u, &cons);
+                            off += (cons > 0u ? cons : 1u);
+                            if (hp.msg.headers_complete) {
+                                hdrProcessed = YES;
+                                resp.statusCode = hp.msg.status_code;
+                                bctx.expected = hp.msg.content_length;
+
+                                NSMutableDictionary<NSString *, NSString *> *hdict =
+                                    [NSMutableDictionary dictionaryWithCapacity:hp.msg.header_count];
+                                for (size_t i = 0u; i < hp.msg.header_count; i++) {
+                                    NSString *k = k93_string_from_cstr_lossy(hp.msg.headers[i].name).lowercaseString;
+                                    NSString *v = k93_string_from_cstr_lossy(hp.msg.headers[i].value);
+                                    if (k.length > 0 && v) hdict[k] = v;
+                                }
+                                resp.headers = hdict;
+
+                                if (k93_isRedirectCode(resp.statusCode) &&
+                                    hdict[@"location"].length > 0 &&
+                                    hop < maxHops) {
+                                    NSURL *baseURL = [NSURL URLWithString:currentURLStr];
+                                    NSURL *resolved = [NSURL URLWithString:hdict[@"location"] relativeToURL:baseURL];
+                                    if (resolved.absoluteString.length > 0) {
+                                        redirectTarget = resolved.absoluteString;
+                                        shouldRedirect = YES;
+                                        prc = K93_HTTP_OK;
+                                        break;
+                                    }
+                                }
+
+                                if ([currentMethod isEqualToString:@"HEAD"]) {
+                                    prc = K93_HTTP_OK;
+                                    break;
+                                }
+
+                                if (tmpPath && resp.statusCode >= 200 && resp.statusCode < 300) {
+                                    int dlfd = open(tmpPath.fileSystemRepresentation,
+                                                    O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW,
+                                                    0600);
+                                    if (dlfd >= 0) {
+                                        outFP = fdopen(dlfd, "wb");
+                                        if (!outFP) {
+                                            close(dlfd);
+                                            unlink(tmpPath.fileSystemRepresentation);
+                                        }
+                                    }
+                                    if (!outFP) {
+                                        bctx.write_failed = YES;
+                                        prc = K93_HTTP_ERR_ABORTED;
+                                        break;
+                                    }
+                                    bctx.out_fp = outFP;
+                                }
+                            }
+                        } else {
+                            size_t cons = 0u;
+                            prc = k93_http_parser_feed(&hp, rbuf + off, (size_t)got - off, &cons);
+                            off += cons;
+                            if (cons == 0u) break;
+                        }
+                    }
+                    leftoverBytes = (off < (size_t)got) ? ((size_t)got - off) : 0u;
+                }
+            }
+
+            if (retryStale) {
+                [task setTrackedFD:-1];
+                k93_stream_close(stream);
+                if (outFP) {
+                    fclose(outFP);
+                    outFP = NULL;
+                }
+                if (tmpPath) unlink(tmpPath.fileSystemRepresentation);
+                k93_http_parser_free(&hp);
+                continue; /* Retry once on fresh connection */
+            }
+
+            BOOL canPool = usePool &&
+                           _streamPool != NULL &&
+                           ![task isCancelled] &&
+                           prc == K93_HTTP_OK &&
+                           !bctx.write_failed &&
+                           hp.msg.keep_alive &&
+                           !hp.expect_body_eof &&
+                           leftoverBytes == 0u &&
+                           !(resp.statusCode >= 100 && resp.statusCode < 200) &&
+                           (!shouldRedirect || hp.msg.message_complete) &&
+                           (k93_current_ca_gen() == caGen);
+
+            [task setTrackedFD:-1];
+            if (canPool) {
+                (void)k93_stream_pool_release(_streamPool, poolKey, stream);
+                /* Close TOCTOU window if reloadTrustedCABundle incremented caGen concurrently */
+                if (k93_current_ca_gen() != caGen) {
+                    [self drainConnectionPool];
+                }
+            } else {
+                k93_stream_close(stream);
+            }
+
+            if (outFP) {
+                BOOL flushOK = (fflush(outFP) == 0);
+                if (flushOK && fsync(fileno(outFP)) != 0) flushOK = NO;
+                if (fclose(outFP) != 0) flushOK = NO;
+                if (!flushOK) bctx.write_failed = YES;
+            }
+
+            resp.totalMs = k93_elapsed_ms_net(hopStartMs, k93_now_ms_net());
+
+            if (shouldRedirect && redirectTarget.length > 0) {
+                if (tmpPath) unlink(tmpPath.fileSystemRepresentation);
+                k93_http_parser_free(&hp);
+
+                telEv.statusCode = resp.statusCode;
+                telEv.dnsMs = resp.dnsMs;
+                telEv.tcpMs = resp.tcpMs;
+                telEv.tlsMs = resp.tlsMs;
+                telEv.ttfbMs = resp.ttfbMs;
+                telEv.totalMs = resp.totalMs;
+                telEv.reusedConnection = resp.reusedConnection;
+                telEv.tlsSessionResumed = resp.tlsSessionResumed;
+                telEv.tlsVersion = resp.tlsVersion;
+                telEv.tlsCipher = resp.tlsCipher;
+                telEv.bytesReceived = bctx.received;
+                [self k93_emitTelemetryEvent:telEv];
+                break;
+            }
+
+            if ([task isCancelled]) {
+                if (tmpPath) unlink(tmpPath.fileSystemRepresentation);
+                resp.error = k93_netError(-999, @"Request cancelled");
+            } else if (prc != K93_HTTP_OK || bctx.write_failed) {
+                if (tmpPath) unlink(tmpPath.fileSystemRepresentation);
+                NSString *emsg = (readErrDetail.length > 0)
+                    ? [NSString stringWithFormat:@"HTTP response read failed: %@", readErrDetail]
+                    : @"HTTP response read or parse failed";
+                resp.error = k93_netError(prc, emsg);
+            } else if (tmpPath) {
+                if (resp.statusCode >= 200 && resp.statusCode < 300) {
+                    if (rename(tmpPath.fileSystemRepresentation, destPath.fileSystemRepresentation) != 0) {
+                        unlink(tmpPath.fileSystemRepresentation);
+                        resp.error = k93_netError(-28, @"Failed moving downloaded file into place");
+                    } else if (progressCopy && bctx.received > 0) {
+                        int64_t rx = bctx.received;
+                        int64_t ex = bctx.expected;
+                        dispatch_async(dispatch_get_main_queue(), ^{
+                            progressCopy(rx, ex);
+                        });
+                    }
+                } else {
+                    unlink(tmpPath.fileSystemRepresentation);
+                }
+            } else {
+                /* Transparent gzip / deflate decompression when Content-Encoding indicates it */
+                const char *ce = k93_http_get_header(&hp.msg, "Content-Encoding");
+                if (ce && bodyAcc.length > 0) {
+                    if (k93_http_header_contains_token(ce, "gzip")) {
+                        uint8_t *dec = NULL;
+                        size_t dec_len = 0u;
+                        int drc = k93_http_decompress_gzip((const uint8_t *)bodyAcc.bytes,
+                                                           bodyAcc.length,
+                                                           kK93MaxDecompressedBodyBytes,
+                                                           &dec, &dec_len);
+                        if (drc == K93_HTTP_OK && dec) {
+                            resp.body = [NSData dataWithBytesNoCopy:dec length:dec_len freeWhenDone:YES];
+                        } else {
+                            free(dec);
+                            resp.error = k93_netError(drc, @"Gzip decompression failed or exceeded limit");
+                        }
+                    } else if (k93_http_header_contains_token(ce, "deflate")) {
+                        uint8_t *dec = NULL;
+                        size_t dec_len = 0u;
+                        int drc = k93_http_decompress_deflate((const uint8_t *)bodyAcc.bytes,
+                                                              bodyAcc.length,
+                                                              true,
+                                                              kK93MaxDecompressedBodyBytes,
+                                                              &dec, &dec_len);
+                        if (drc != K93_HTTP_OK) {
+                            free(dec);
+                            dec = NULL;
+                            drc = k93_http_decompress_deflate((const uint8_t *)bodyAcc.bytes,
+                                                              bodyAcc.length,
+                                                              false,
+                                                              kK93MaxDecompressedBodyBytes,
+                                                              &dec, &dec_len);
+                        }
+                        if (drc == K93_HTTP_OK && dec) {
+                            resp.body = [NSData dataWithBytesNoCopy:dec length:dec_len freeWhenDone:YES];
+                        } else {
+                            free(dec);
+                            resp.error = k93_netError(drc, @"Deflate decompression failed or exceeded limit");
+                        }
+                    } else {
+                        resp.body = bodyAcc;
+                    }
+                } else {
+                    resp.body = bodyAcc;
+                }
+                if (!resp.error && progressCopy && bctx.received > 0) {
+                    int64_t rx = bctx.received;
+                    int64_t ex = bctx.expected;
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        progressCopy(rx, ex);
+                    });
+                }
+            }
+
+            telEv.statusCode = resp.statusCode;
+            telEv.errorCode = resp.error ? resp.error.code : 0;
+            telEv.osErrno = readErrno;
+            telEv.mbedtlsError = readMbedErr;
+            telEv.errorDetail = resp.error ? resp.error.localizedDescription : nil;
+            telEv.dnsMs = resp.dnsMs;
+            telEv.tcpMs = resp.tcpMs;
+            telEv.tlsMs = resp.tlsMs;
+            telEv.ttfbMs = resp.ttfbMs;
+            telEv.totalMs = resp.totalMs;
+            telEv.reusedConnection = resp.reusedConnection;
+            telEv.tlsSessionResumed = resp.tlsSessionResumed;
+            telEv.tlsVersion = resp.tlsVersion;
+            telEv.tlsCipher = resp.tlsCipher;
+            telEv.bytesReceived = bctx.received;
+            [self k93_emitTelemetryEvent:telEv];
+
+            k93_http_parser_free(&hp);
+            break;
         }
 
         if (shouldRedirect && redirectTarget.length > 0) {
-            if (tmpPath) unlink(tmpPath.fileSystemRepresentation);
-            k93_http_parser_free(&hp);
-
             K93URL nextParsed;
             if (k93_url_parse(redirectTarget.UTF8String, &nextParsed) == K93_HTTP_OK) {
                 if (strcmp(parsed.host, nextParsed.host) != 0 ||
@@ -1495,83 +2225,6 @@ typedef NS_ENUM(NSInteger, K93MQTTOutboundKind) {
             continue;
         }
 
-        if ([task isCancelled]) {
-            if (tmpPath) unlink(tmpPath.fileSystemRepresentation);
-            resp.error = k93_netError(-999, @"Request cancelled");
-        } else if (prc != K93_HTTP_OK || bctx.write_failed) {
-            if (tmpPath) unlink(tmpPath.fileSystemRepresentation);
-            resp.error = k93_netError(prc, @"HTTP response read or parse failed");
-        } else if (tmpPath) {
-            if (resp.statusCode >= 200 && resp.statusCode < 300) {
-                if (rename(tmpPath.fileSystemRepresentation, destPath.fileSystemRepresentation) != 0) {
-                    unlink(tmpPath.fileSystemRepresentation);
-                    resp.error = k93_netError(-28, @"Failed moving downloaded file into place");
-                } else if (progressCopy && bctx.received > 0) {
-                    int64_t rx = bctx.received;
-                    int64_t ex = bctx.expected;
-                    dispatch_async(dispatch_get_main_queue(), ^{
-                        progressCopy(rx, ex);
-                    });
-                }
-            } else {
-                unlink(tmpPath.fileSystemRepresentation);
-            }
-        } else {
-            /* Transparent gzip / deflate decompression when Content-Encoding indicates it */
-            const char *ce = k93_http_get_header(&hp.msg, "Content-Encoding");
-            if (ce && bodyAcc.length > 0) {
-                if (k93_http_header_contains_token(ce, "gzip")) {
-                    uint8_t *dec = NULL;
-                    size_t dec_len = 0u;
-                    int drc = k93_http_decompress_gzip((const uint8_t *)bodyAcc.bytes,
-                                                       bodyAcc.length,
-                                                       kK93MaxDecompressedBodyBytes,
-                                                       &dec, &dec_len);
-                    if (drc == K93_HTTP_OK && dec) {
-                        resp.body = [NSData dataWithBytesNoCopy:dec length:dec_len freeWhenDone:YES];
-                    } else {
-                        free(dec);
-                        resp.error = k93_netError(drc, @"Gzip decompression failed or exceeded limit");
-                    }
-                } else if (k93_http_header_contains_token(ce, "deflate")) {
-                    uint8_t *dec = NULL;
-                    size_t dec_len = 0u;
-                    int drc = k93_http_decompress_deflate((const uint8_t *)bodyAcc.bytes,
-                                                          bodyAcc.length,
-                                                          true,
-                                                          kK93MaxDecompressedBodyBytes,
-                                                          &dec, &dec_len);
-                    if (drc != K93_HTTP_OK) {
-                        free(dec);
-                        dec = NULL;
-                        drc = k93_http_decompress_deflate((const uint8_t *)bodyAcc.bytes,
-                                                          bodyAcc.length,
-                                                          false,
-                                                          kK93MaxDecompressedBodyBytes,
-                                                          &dec, &dec_len);
-                    }
-                    if (drc == K93_HTTP_OK && dec) {
-                        resp.body = [NSData dataWithBytesNoCopy:dec length:dec_len freeWhenDone:YES];
-                    } else {
-                        free(dec);
-                        resp.error = k93_netError(drc, @"Deflate decompression failed or exceeded limit");
-                    }
-                } else {
-                    resp.body = bodyAcc;
-                }
-            } else {
-                resp.body = bodyAcc;
-            }
-            if (!resp.error && progressCopy && bctx.received > 0) {
-                int64_t rx = bctx.received;
-                int64_t ex = bctx.expected;
-                dispatch_async(dispatch_get_main_queue(), ^{
-                    progressCopy(rx, ex);
-                });
-            }
-        }
-
-        k93_http_parser_free(&hp);
         break;
     }
 
@@ -1629,11 +2282,14 @@ typedef NS_ENUM(NSInteger, K93MQTTOutboundKind) {
     req.headers = headers;
     req.acceptGzip = NO;
     req.progressBlock = progress;
+    K93NetRequest *snap = k93_snapshot_request(req);
+    NSString *destCopy = [destPath copy];
+    K93NetDownloadCompletionBlock copiedCompletion = [completion copy];
 
     dispatch_async(self.netQueue, ^{
         @autoreleasepool {
-            K93NetResponse *resp = [self executeRequestSync:req
-                                                   destPath:destPath
+            K93NetResponse *resp = [self executeRequestSync:snap
+                                                   destPath:destCopy
                                        allowSchemeDowngrade:YES
                                                        task:task];
             BOOL ok = (!resp.error && resp.statusCode >= 200 && resp.statusCode < 300);
@@ -1643,7 +2299,7 @@ typedef NS_ENUM(NSInteger, K93MQTTOutboundKind) {
                                    [NSString stringWithFormat:@"HTTP status %ld", (long)resp.statusCode]);
             }
             dispatch_async(dispatch_get_main_queue(), ^{
-                if (completion) completion(ok, resp.statusCode, err);
+                if (copiedCompletion) copiedCompletion(ok, resp.statusCode, err);
             });
         }
     });
@@ -1725,7 +2381,9 @@ typedef NS_ENUM(NSInteger, K93MQTTOutboundKind) {
                 return;
             }
 
-            NS_VALID_UNTIL_END_OF_SCOPE K93SharedCAHolder *caHolder = k93_acquire_ca_holder();
+            uint64_t caGen = 0u;
+            NS_VALID_UNTIL_END_OF_SCOPE K93SharedCAHolder *caHolder = k93_acquire_ca_holder_with_gen(&caGen);
+            uint64_t sseStartMs = k93_now_ms_net();
             K93URL parsed;
             if (k93_url_parse(snap.urlString.UTF8String, &parsed) != K93_HTTP_OK ||
                 (strcmp(parsed.scheme, "http") != 0 && strcmp(parsed.scheme, "https") != 0)) {
@@ -1751,6 +2409,7 @@ typedef NS_ENUM(NSInteger, K93MQTTOutboundKind) {
                                                         snap.password.UTF8String,
                                                         basic, sizeof(basic));
                     if (brc != K93_HTTP_OK) {
+                        k93_net_secure_zero(basic, sizeof(basic));
                         dispatch_async(dispatch_get_main_queue(), ^{
                             if (copiedOnComplete) {
                                 copiedOnComplete(k93_netError(brc, @"Failed encoding Basic Auth credentials"));
@@ -1763,12 +2422,6 @@ typedef NS_ENUM(NSInteger, K93MQTTOutboundKind) {
                 }
             }
 
-            K93TLSStreamConfig cfg;
-            k93_tls_config_init(&cfg, parsed.is_tls);
-            cfg.allow_self_signed = snap.allowSelfSigned ? true : false;
-            cfg.timeout_ms = k93_clamp_timeout_ms(snap.timeoutSeconds, 60000u);
-            cfg.shared_ca = caHolder.caContext;
-
             k93_pin_ctx_t pinCtx;
             memset(&pinCtx, 0, sizeof(pinCtx));
             if (parsed.is_tls) {
@@ -1779,17 +2432,83 @@ typedef NS_ENUM(NSInteger, K93MQTTOutboundKind) {
                     });
                     return;
                 }
-                cfg.fingerprint_cb = k93_pin_verify_cb;
-                cfg.fingerprint_ctx = &pinCtx;
+            }
+
+            char authTag[96];
+            snprintf(authTag, sizeof(authTag), "ca%llu|%s",
+                     (unsigned long long)caGen,
+                     (parsed.is_tls && pinCtx.has_expected) ? pinCtx.expected_hex : "nopin");
+
+            k93_net_stream_tcap_t tcap;
+            memset(&tcap, 0, sizeof(tcap));
+
+            K93TLSStreamConfig cfg;
+            k93_tls_config_init(&cfg, parsed.is_tls);
+            cfg.allow_self_signed = snap.allowSelfSigned ? true : false;
+            cfg.timeout_ms = k93_clamp_timeout_ms(snap.timeoutSeconds, 60000u);
+            cfg.shared_ca = caHolder.caContext;
+            cfg.telemetry_cb = k93_net_stream_tcap_cb;
+            cfg.telemetry_ctx = &tcap;
+            if (parsed.is_tls) {
+                if (pinCtx.has_expected) {
+                    cfg.fingerprint_cb = k93_pin_verify_cb;
+                    cfg.fingerprint_ctx = &pinCtx;
+                } else if (self.sessionResumptionEnabled && self->_sessionCache) {
+                    cfg.session_cache = self->_sessionCache;
+                    cfg.session_cache_tag = authTag;
+                }
             }
 
             K93TLSStream *stream = NULL;
             int crc = k93_stream_connect(parsed.host, parsed.port, &cfg, &stream);
             if (crc != K93_STREAM_OK || !stream) {
+                NSString *msg = k93_stream_error_message(crc, &tcap);
+                K93NetTelemetryEvent *tev = [[K93NetTelemetryEvent alloc] init];
+                tev.kind = K93NetTelemetryKindSSE;
+                tev.method = snap.method.length > 0 ? snap.method.uppercaseString : @"GET";
+                tev.scheme = k93_string_from_cstr_lossy(parsed.scheme);
+                tev.host = k93_string_from_cstr_lossy(parsed.host);
+                tev.port = parsed.port;
+                tev.path = k93_string_from_cstr_lossy(parsed.path);
+                tev.usedTLS = parsed.is_tls ? YES : NO;
+                tev.errorCode = crc;
+                tev.errorDetail = msg;
+                if (tcap.has_event) {
+                    tev.osErrno = tcap.last_event.os_errno;
+                    tev.mbedtlsError = tcap.last_event.mbedtls_err;
+                    tev.dnsMs = tcap.last_event.dns_ms;
+                    tev.tcpMs = tcap.last_event.tcp_ms;
+                    tev.tlsMs = tcap.last_event.tls_ms;
+                }
+                tev.totalMs = k93_elapsed_ms_net(sseStartMs, k93_now_ms_net());
+                [self k93_emitTelemetryEvent:tev];
                 dispatch_async(dispatch_get_main_queue(), ^{
-                    if (copiedOnComplete) copiedOnComplete(k93_netError(crc, @"SSE connection failed"));
+                    if (copiedOnComplete) copiedOnComplete(k93_netError(crc, msg));
                 });
                 return;
+            }
+            k93_stream_set_telemetry_cb(stream, NULL, NULL);
+            {
+                K93NetTelemetryEvent *tev = [[K93NetTelemetryEvent alloc] init];
+                tev.kind = K93NetTelemetryKindSSE;
+                tev.method = snap.method.length > 0 ? snap.method.uppercaseString : @"GET";
+                tev.scheme = k93_string_from_cstr_lossy(parsed.scheme);
+                tev.host = k93_string_from_cstr_lossy(parsed.host);
+                tev.port = parsed.port;
+                tev.path = k93_string_from_cstr_lossy(parsed.path);
+                tev.usedTLS = parsed.is_tls ? YES : NO;
+                tev.tlsVersion = k93_string_from_cstr_lossy(k93_stream_get_tls_version(stream));
+                const char *cph = k93_stream_get_tls_cipher(stream);
+                tev.tlsCipher = (cph && cph[0] != '\0') ? k93_string_from_cstr_lossy(cph) : nil;
+                K93StreamMetrics sm;
+                if (k93_stream_get_metrics(stream, &sm)) {
+                    tev.dnsMs = sm.dns_ms;
+                    tev.tcpMs = sm.tcp_ms;
+                    tev.tlsMs = sm.tls_ms;
+                    tev.tlsSessionResumed = sm.session_resumed ? YES : NO;
+                }
+                tev.totalMs = k93_elapsed_ms_net(sseStartMs, k93_now_ms_net());
+                [self k93_emitTelemetryEvent:tev];
             }
 
             [task setTrackedFD:k93_stream_get_fd(stream)];
@@ -1817,6 +2536,10 @@ typedef NS_ENUM(NSInteger, K93MQTTOutboundKind) {
             }
             if (snap.body.length > 0) {
                 [reqStr appendFormat:@"Content-Length: %lu\r\n", (unsigned long)snap.body.length];
+            } else if ([method isEqualToString:@"POST"] ||
+                       [method isEqualToString:@"PUT"] ||
+                       [method isEqualToString:@"PATCH"]) {
+                [reqStr appendString:@"Content-Length: 0\r\n"];
             }
             [reqStr appendString:@"\r\n"];
 
@@ -1858,44 +2581,46 @@ typedef NS_ENUM(NSInteger, K93MQTTOutboundKind) {
             BOOL hdrChecked = NO;
 
             while (prc == K93_HTTP_INCOMPLETE && ![task isCancelled]) {
-                ssize_t got = k93_stream_read(stream, rbuf, sizeof(rbuf));
-                if (got == 0) {
-                    (void)k93_http_parser_finish_eof(&hp);
-                    break;
-                }
-                if (got < 0) {
-                    if (![task isCancelled]) {
-                        finalErr = k93_netError((NSInteger)got, @"SSE stream read error");
+                @autoreleasepool {
+                    ssize_t got = k93_stream_read(stream, rbuf, sizeof(rbuf));
+                    if (got == 0) {
+                        (void)k93_http_parser_finish_eof(&hp);
+                        break;
                     }
-                    break;
-                }
-                size_t off = 0u;
-                while (off < (size_t)got && prc == K93_HTTP_INCOMPLETE && ![task isCancelled]) {
-                    if (!hdrChecked) {
-                        size_t cons = 0u;
-                        prc = k93_http_parser_feed(&hp, rbuf + off, 1u, &cons);
-                        off += (cons > 0u ? cons : 1u);
-                        if (hp.msg.headers_complete) {
-                            hdrChecked = YES;
-                            if (hp.msg.status_code < 200 || hp.msg.status_code >= 300) {
-                                finalErr = k93_netError(hp.msg.status_code,
-                                                        [NSString stringWithFormat:@"SSE HTTP status %d",
-                                                         hp.msg.status_code]);
-                                prc = K93_HTTP_ERR_ABORTED;
-                                break;
-                            }
-                            hp.on_body = k93_sse_http_body_cb;
+                    if (got < 0) {
+                        if (![task isCancelled]) {
+                            finalErr = k93_netError((NSInteger)got, @"SSE stream read error");
                         }
-                    } else {
-                        size_t cons = 0u;
-                        prc = k93_http_parser_feed(&hp, rbuf + off, (size_t)got - off, &cons);
-                        off += cons;
-                        if (cons == 0u) break;
+                        break;
                     }
-                }
-                if (prc < 0 && !finalErr && ![task isCancelled]) {
-                    finalErr = k93_netError(prc, @"SSE stream parse error");
-                    break;
+                    size_t off = 0u;
+                    while (off < (size_t)got && prc == K93_HTTP_INCOMPLETE && ![task isCancelled]) {
+                        if (!hdrChecked) {
+                            size_t cons = 0u;
+                            prc = k93_http_parser_feed(&hp, rbuf + off, 1u, &cons);
+                            off += (cons > 0u ? cons : 1u);
+                            if (hp.msg.headers_complete) {
+                                hdrChecked = YES;
+                                if (hp.msg.status_code < 200 || hp.msg.status_code >= 300) {
+                                    finalErr = k93_netError(hp.msg.status_code,
+                                                            [NSString stringWithFormat:@"SSE HTTP status %d",
+                                                             hp.msg.status_code]);
+                                    prc = K93_HTTP_ERR_ABORTED;
+                                    break;
+                                }
+                                hp.on_body = k93_sse_http_body_cb;
+                            }
+                        } else {
+                            size_t cons = 0u;
+                            prc = k93_http_parser_feed(&hp, rbuf + off, (size_t)got - off, &cons);
+                            off += cons;
+                            if (cons == 0u) break;
+                        }
+                    }
+                    if (prc < 0 && !finalErr && ![task isCancelled]) {
+                        finalErr = k93_netError(prc, @"SSE stream parse error");
+                        break;
+                    }
                 }
             }
 
@@ -1946,11 +2671,24 @@ typedef NS_ENUM(NSInteger, K93MQTTOutboundKind) {
                 return;
             }
 
-            NS_VALID_UNTIL_END_OF_SCOPE K93SharedCAHolder *caHolder = k93_acquire_ca_holder();
+            uint64_t caGen = 0u;
+            NS_VALID_UNTIL_END_OF_SCOPE K93SharedCAHolder *caHolder = k93_acquire_ca_holder_with_gen(&caGen);
+            uint64_t wsStartMs = k93_now_ms_net();
+            char wsAuthTag[48];
+            snprintf(wsAuthTag, sizeof(wsAuthTag), "ca%llu|ws", (unsigned long long)caGen);
+            k93_net_stream_tcap_t wsTcap;
+            memset(&wsTcap, 0, sizeof(wsTcap));
+
             K93TLSStreamConfig cfg;
             k93_tls_config_init(&cfg, false);
             cfg.allow_self_signed = allowSelfSigned ? true : false;
             cfg.shared_ca = caHolder.caContext;
+            cfg.telemetry_cb = k93_net_stream_tcap_cb;
+            cfg.telemetry_ctx = &wsTcap;
+            if (self.sessionResumptionEnabled && self->_sessionCache) {
+                cfg.session_cache = self->_sessionCache;
+                cfg.session_cache_tag = wsAuthTag;
+            }
 
             NSMutableString *extra = [NSMutableString string];
             for (NSString *k in hdrCopy) {
@@ -1973,6 +2711,38 @@ typedef NS_ENUM(NSInteger, K93MQTTOutboundKind) {
             int rc = k93_ws_connect(ws, urlCopy.UTF8String, &cfg,
                                     extra.length > 0 ? extra.UTF8String : NULL,
                                     K93_WS_DEFAULT_MAX_PAYLOAD);
+            {
+                K93URL wsURL;
+                BOOL hasURL = (k93_url_parse(urlCopy.UTF8String, &wsURL) == K93_HTTP_OK);
+                K93NetTelemetryEvent *tev = [[K93NetTelemetryEvent alloc] init];
+                tev.kind = K93NetTelemetryKindWebSocket;
+                tev.method = @"GET";
+                tev.scheme = hasURL ? k93_string_from_cstr_lossy(wsURL.scheme) : @"ws";
+                tev.host = hasURL ? k93_string_from_cstr_lossy(wsURL.host) : @"";
+                tev.port = hasURL ? wsURL.port : 0u;
+                tev.path = hasURL ? k93_string_from_cstr_lossy(wsURL.path) : @"/";
+                tev.usedTLS = hasURL ? (wsURL.is_tls ? YES : NO) : NO;
+                tev.totalMs = k93_elapsed_ms_net(wsStartMs, k93_now_ms_net());
+                if (wsTcap.has_event) {
+                    tev.dnsMs = wsTcap.last_event.dns_ms;
+                    tev.tcpMs = wsTcap.last_event.tcp_ms;
+                    tev.tlsMs = wsTcap.last_event.tls_ms;
+                    tev.osErrno = wsTcap.last_event.os_errno;
+                    tev.mbedtlsError = wsTcap.last_event.mbedtls_err;
+                    tev.tlsSessionResumed = wsTcap.last_event.session_resumed ? YES : NO;
+                    tev.tlsVersion = k93_string_from_cstr_lossy(wsTcap.last_event.tls_version);
+                    if (wsTcap.last_event.tls_cipher[0] != '\0') {
+                        tev.tlsCipher = k93_string_from_cstr_lossy(wsTcap.last_event.tls_cipher);
+                    }
+                }
+                if (rc != K93_WS_OK) {
+                    tev.errorCode = rc;
+                    tev.errorDetail = (wsTcap.has_event && wsTcap.last_event.error_detail[0] != '\0')
+                        ? k93_string_from_cstr_lossy(wsTcap.last_event.error_detail)
+                        : @"WebSocket handshake failed";
+                }
+                [self k93_emitTelemetryEvent:tev];
+            }
             if (rc != K93_WS_OK) {
                 free(ws);
                 NSError *err = k93_netError(rc, @"WebSocket handshake failed");
@@ -1982,6 +2752,7 @@ typedef NS_ENUM(NSInteger, K93MQTTOutboundKind) {
                 });
                 return;
             }
+            k93_stream_set_telemetry_cb(ws->stream, NULL, NULL);
 
             K93WebSocketSession *session = [[K93WebSocketSession alloc] initWithCAHolder:caHolder];
             int sockFD = k93_stream_get_fd(ws->stream);
@@ -2002,84 +2773,86 @@ typedef NS_ENUM(NSInteger, K93MQTTOutboundKind) {
             BOOL clientRequestedClose = NO;
 
             while (![task isCancelled] && !clientRequestedClose) {
-                NSArray<K93WSOutboundCmd *> *cmds = [session drainOutboundCommands];
-                for (K93WSOutboundCmd *cmd in cmds) {
-                    int wrc = K93_WS_OK;
-                    if (cmd.kind == K93WSOutboundText) {
-                        const char *u8 = cmd.text.UTF8String ?: "";
-                        wrc = k93_ws_send_text(ws, u8, strlen(u8));
-                    } else if (cmd.kind == K93WSOutboundBinary) {
-                        wrc = k93_ws_send_binary(ws, cmd.data.bytes, cmd.data.length);
-                    } else if (cmd.kind == K93WSOutboundPing) {
-                        wrc = k93_ws_send_ping(ws, cmd.data.bytes, cmd.data.length);
-                    } else if (cmd.kind == K93WSOutboundClose) {
-                        closeCode = cmd.closeCode ? cmd.closeCode : 1000u;
-                        (void)k93_ws_send_close(ws, closeCode, cmd.text.UTF8String);
-                        clientRequestedClose = YES;
-                        break;
+                @autoreleasepool {
+                    NSArray<K93WSOutboundCmd *> *cmds = [session drainOutboundCommands];
+                    for (K93WSOutboundCmd *cmd in cmds) {
+                        int wrc = K93_WS_OK;
+                        if (cmd.kind == K93WSOutboundText) {
+                            const char *u8 = cmd.text.UTF8String ?: "";
+                            wrc = k93_ws_send_text(ws, u8, strlen(u8));
+                        } else if (cmd.kind == K93WSOutboundBinary) {
+                            wrc = k93_ws_send_binary(ws, cmd.data.bytes, cmd.data.length);
+                        } else if (cmd.kind == K93WSOutboundPing) {
+                            wrc = k93_ws_send_ping(ws, cmd.data.bytes, cmd.data.length);
+                        } else if (cmd.kind == K93WSOutboundClose) {
+                            closeCode = cmd.closeCode ? cmd.closeCode : 1000u;
+                            (void)k93_ws_send_close(ws, closeCode, cmd.text.UTF8String);
+                            clientRequestedClose = YES;
+                            break;
+                        }
+                        if (wrc != K93_WS_OK) {
+                            closeErr = k93_netError(wrc, @"WebSocket send error");
+                            closeCode = 1006u;
+                            clientRequestedClose = YES;
+                            break;
+                        }
                     }
-                    if (wrc != K93_WS_OK) {
-                        closeErr = k93_netError(wrc, @"WebSocket send error");
-                        closeCode = 1006u;
-                        clientRequestedClose = YES;
-                        break;
-                    }
-                }
-                if (clientRequestedClose || [task isCancelled]) break;
+                    if (clientRequestedClose || [task isCancelled]) break;
 
-                BOOL readyToRead = (ws->rx_len > 0u) || k93_stream_has_pending(ws->stream);
-                if (!readyToRead) {
-                    struct pollfd pfds[2];
-                    nfds_t nfds = 0u;
-                    pfds[nfds].fd = sockFD;
-                    pfds[nfds].events = POLLIN;
-                    pfds[nfds].revents = 0;
-                    nfds++;
-
-                    int wakeFD = [session wakeupReadFD];
-                    if (wakeFD >= 0) {
-                        pfds[nfds].fd = wakeFD;
+                    BOOL readyToRead = (ws->rx_len > 0u) || k93_stream_has_pending(ws->stream);
+                    if (!readyToRead) {
+                        struct pollfd pfds[2];
+                        nfds_t nfds = 0u;
+                        pfds[nfds].fd = sockFD;
                         pfds[nfds].events = POLLIN;
                         pfds[nfds].revents = 0;
                         nfds++;
+
+                        int wakeFD = [session wakeupReadFD];
+                        if (wakeFD >= 0) {
+                            pfds[nfds].fd = wakeFD;
+                            pfds[nfds].events = POLLIN;
+                            pfds[nfds].revents = 0;
+                            nfds++;
+                        }
+
+                        int pr = poll(pfds, nfds, 250);
+                        if (pr < 0) {
+                            if (errno == EINTR) continue;
+                            closeErr = k93_netError(K93_WS_ERR_IO, @"WebSocket poll error");
+                            closeCode = 1006u;
+                            break;
+                        }
+                        if (pr == 0) continue;
+                        if (nfds > 1u && (pfds[1].revents & POLLIN)) {
+                            k93_wakeup_drain(wakeFD);
+                        }
+                        if (!(pfds[0].revents & (POLLIN | POLLERR | POLLHUP | POLLNVAL))) {
+                            continue;
+                        }
                     }
 
-                    int pr = poll(pfds, nfds, 250);
-                    if (pr < 0) {
-                        if (errno == EINTR) continue;
-                        closeErr = k93_netError(K93_WS_ERR_IO, @"WebSocket poll error");
-                        closeCode = 1006u;
+                    K93WSMessage msg;
+                    int rrc = k93_ws_recv_message(ws, &msg);
+                    if (rrc != K93_WS_OK) {
+                        if (![task isCancelled] && rrc != K93_WS_ERR_CLOSED) {
+                            closeErr = k93_netError(rrc, @"WebSocket receive error");
+                            closeCode = 1006u;
+                        }
                         break;
                     }
-                    if (pr == 0) continue;
-                    if (nfds > 1u && (pfds[1].revents & POLLIN)) {
-                        k93_wakeup_drain(wakeFD);
+                    if (msg.opcode == K93_WS_OP_CLOSE) {
+                        closeCode = msg.close_code ? msg.close_code : 1000u;
+                        k93_ws_message_free(&msg);
+                        break;
                     }
-                    if (!(pfds[0].revents & (POLLIN | POLLERR | POLLHUP | POLLNVAL))) {
-                        continue;
-                    }
-                }
-
-                K93WSMessage msg;
-                int rrc = k93_ws_recv_message(ws, &msg);
-                if (rrc != K93_WS_OK) {
-                    if (![task isCancelled] && rrc != K93_WS_ERR_CLOSED) {
-                        closeErr = k93_netError(rrc, @"WebSocket receive error");
-                        closeCode = 1006u;
-                    }
-                    break;
-                }
-                if (msg.opcode == K93_WS_OP_CLOSE) {
-                    closeCode = msg.close_code ? msg.close_code : 1000u;
+                    NSData *payload = msg.len > 0u ? [NSData dataWithBytes:msg.data length:msg.len] : [NSData data];
+                    uint8_t op = msg.opcode;
                     k93_ws_message_free(&msg);
-                    break;
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        if (copiedOnMsg) copiedOnMsg(op, payload);
+                    });
                 }
-                NSData *payload = msg.len > 0u ? [NSData dataWithBytes:msg.data length:msg.len] : [NSData data];
-                uint8_t op = msg.opcode;
-                k93_ws_message_free(&msg);
-                dispatch_async(dispatch_get_main_queue(), ^{
-                    if (copiedOnMsg) copiedOnMsg(op, payload);
-                });
             }
 
             [session markClosed];
@@ -2147,7 +2920,9 @@ static void k93_mqtt_objc_msg_cb(const char *topic,
                 return;
             }
 
-            NS_VALID_UNTIL_END_OF_SCOPE K93SharedCAHolder *caHolder = k93_acquire_ca_holder();
+            uint64_t caGen = 0u;
+            NS_VALID_UNTIL_END_OF_SCOPE K93SharedCAHolder *caHolder = k93_acquire_ca_holder_with_gen(&caGen);
+            uint64_t mqttStartMs = k93_now_ms_net();
             NS_VALID_UNTIL_END_OF_SCOPE void (^retainedOnMsg)(NSString *, NSData *, uint8_t, BOOL) = copiedOnMsg;
 
             K93MQTTClient *client = (K93MQTTClient *)calloc(1u, sizeof(K93MQTTClient));
@@ -2165,10 +2940,21 @@ static void k93_mqtt_objc_msg_cb(const char *topic,
             mctx->onMessage = retainedOnMsg;
             k93_mqtt_init(client, k93_mqtt_objc_msg_cb, mctx);
 
+            char mqttAuthTag[48];
+            snprintf(mqttAuthTag, sizeof(mqttAuthTag), "ca%llu|mqtt", (unsigned long long)caGen);
+            k93_net_stream_tcap_t mqttTcap;
+            memset(&mqttTcap, 0, sizeof(mqttTcap));
+
             K93TLSStreamConfig cfg;
             k93_tls_config_init(&cfg, useTLS ? true : false);
             cfg.allow_self_signed = allowSelfSigned ? true : false;
             cfg.shared_ca = caHolder.caContext;
+            cfg.telemetry_cb = k93_net_stream_tcap_cb;
+            cfg.telemetry_ctx = &mqttTcap;
+            if (useTLS && self.sessionResumptionEnabled && self->_sessionCache) {
+                cfg.session_cache = self->_sessionCache;
+                cfg.session_cache_tag = mqttAuthTag;
+            }
 
             uint16_t effKeepalive = keepaliveSec > 0 ? keepaliveSec : 60u;
             K93MQTTConnectOptions opts;
@@ -2180,6 +2966,36 @@ static void k93_mqtt_objc_msg_cb(const char *topic,
             opts.clean_session = true;
 
             int rc = k93_mqtt_connect(client, hostCopy.UTF8String, port, &cfg, &opts);
+            {
+                K93NetTelemetryEvent *tev = [[K93NetTelemetryEvent alloc] init];
+                tev.kind = K93NetTelemetryKindMQTT;
+                tev.method = @"CONNECT";
+                tev.scheme = useTLS ? @"mqtts" : @"mqtt";
+                tev.host = hostCopy;
+                tev.port = port;
+                tev.path = @"/";
+                tev.usedTLS = useTLS;
+                tev.totalMs = k93_elapsed_ms_net(mqttStartMs, k93_now_ms_net());
+                if (mqttTcap.has_event) {
+                    tev.dnsMs = mqttTcap.last_event.dns_ms;
+                    tev.tcpMs = mqttTcap.last_event.tcp_ms;
+                    tev.tlsMs = mqttTcap.last_event.tls_ms;
+                    tev.osErrno = mqttTcap.last_event.os_errno;
+                    tev.mbedtlsError = mqttTcap.last_event.mbedtls_err;
+                    tev.tlsSessionResumed = mqttTcap.last_event.session_resumed ? YES : NO;
+                    tev.tlsVersion = k93_string_from_cstr_lossy(mqttTcap.last_event.tls_version);
+                    if (mqttTcap.last_event.tls_cipher[0] != '\0') {
+                        tev.tlsCipher = k93_string_from_cstr_lossy(mqttTcap.last_event.tls_cipher);
+                    }
+                }
+                if (rc != K93_MQTT_OK) {
+                    tev.errorCode = rc;
+                    tev.errorDetail = (mqttTcap.has_event && mqttTcap.last_event.error_detail[0] != '\0')
+                        ? k93_string_from_cstr_lossy(mqttTcap.last_event.error_detail)
+                        : @"MQTT connection failed";
+                }
+                [self k93_emitTelemetryEvent:tev];
+            }
             if (rc != K93_MQTT_OK) {
                 k93_mqtt_free(client);
                 free(client);
@@ -2191,6 +3007,7 @@ static void k93_mqtt_objc_msg_cb(const char *topic,
                 });
                 return;
             }
+            k93_stream_set_telemetry_cb(client->stream, NULL, NULL);
 
             K93MQTTSession *session = [[K93MQTTSession alloc] initWithCAHolder:caHolder];
             int sockFD = k93_stream_get_fd(client->stream);
@@ -2213,86 +3030,88 @@ static void k93_mqtt_objc_msg_cb(const char *topic,
             if (pingIntervalMs < 1000u) pingIntervalMs = 1000u;
 
             while (![task isCancelled] && client->connected && !clientRequestedDisconnect) {
-                NSArray<K93MQTTOutboundCmd *> *cmds = [session drainOutboundCommands];
-                for (K93MQTTOutboundCmd *cmd in cmds) {
-                    int orc = K93_MQTT_OK;
-                    if (cmd.kind == K93MQTTOutboundPublish) {
-                        orc = k93_mqtt_publish(client,
-                                               cmd.topic.UTF8String,
-                                               (const uint8_t *)cmd.payload.bytes,
-                                               cmd.payload.length,
-                                               cmd.qos,
-                                               cmd.retainFlag ? true : false);
-                    } else if (cmd.kind == K93MQTTOutboundSubscribe) {
-                        orc = k93_mqtt_subscribe(client, cmd.topic.UTF8String, cmd.qos, NULL);
-                    } else if (cmd.kind == K93MQTTOutboundUnsubscribe) {
-                        orc = k93_mqtt_unsubscribe(client, cmd.topic.UTF8String);
-                    } else if (cmd.kind == K93MQTTOutboundPing) {
-                        orc = k93_mqtt_ping(client);
-                    } else if (cmd.kind == K93MQTTOutboundDisconnect) {
-                        clientRequestedDisconnect = YES;
-                        break;
+                @autoreleasepool {
+                    NSArray<K93MQTTOutboundCmd *> *cmds = [session drainOutboundCommands];
+                    for (K93MQTTOutboundCmd *cmd in cmds) {
+                        int orc = K93_MQTT_OK;
+                        if (cmd.kind == K93MQTTOutboundPublish) {
+                            orc = k93_mqtt_publish(client,
+                                                   cmd.topic.UTF8String,
+                                                   (const uint8_t *)cmd.payload.bytes,
+                                                   cmd.payload.length,
+                                                   cmd.qos,
+                                                   cmd.retainFlag ? true : false);
+                        } else if (cmd.kind == K93MQTTOutboundSubscribe) {
+                            orc = k93_mqtt_subscribe(client, cmd.topic.UTF8String, cmd.qos, NULL);
+                        } else if (cmd.kind == K93MQTTOutboundUnsubscribe) {
+                            orc = k93_mqtt_unsubscribe(client, cmd.topic.UTF8String);
+                        } else if (cmd.kind == K93MQTTOutboundPing) {
+                            orc = k93_mqtt_ping(client);
+                        } else if (cmd.kind == K93MQTTOutboundDisconnect) {
+                            clientRequestedDisconnect = YES;
+                            break;
+                        }
+                        if (orc != K93_MQTT_OK) {
+                            discErr = k93_netError(orc, @"MQTT operation error");
+                            clientRequestedDisconnect = YES;
+                            break;
+                        }
+                        lastActivityMs = k93_now_ms_net();
                     }
-                    if (orc != K93_MQTT_OK) {
-                        discErr = k93_netError(orc, @"MQTT operation error");
-                        clientRequestedDisconnect = YES;
-                        break;
+                    if (clientRequestedDisconnect || [task isCancelled] || !client->connected) break;
+
+                    uint64_t nowMs = k93_now_ms_net();
+                    if (nowMs >= lastActivityMs + pingIntervalMs) {
+                        int prc = k93_mqtt_ping(client);
+                        if (prc != K93_MQTT_OK) {
+                            discErr = k93_netError(prc, @"MQTT keepalive ping failed");
+                            break;
+                        }
+                        lastActivityMs = k93_now_ms_net();
                     }
-                    lastActivityMs = k93_now_ms_net();
-                }
-                if (clientRequestedDisconnect || [task isCancelled] || !client->connected) break;
 
-                uint64_t nowMs = k93_now_ms_net();
-                if (nowMs >= lastActivityMs + pingIntervalMs) {
-                    int prc = k93_mqtt_ping(client);
-                    if (prc != K93_MQTT_OK) {
-                        discErr = k93_netError(prc, @"MQTT keepalive ping failed");
-                        break;
-                    }
-                    lastActivityMs = k93_now_ms_net();
-                }
-
-                BOOL readyToRead = k93_stream_has_pending(client->stream);
-                if (!readyToRead) {
-                    struct pollfd pfds[2];
-                    nfds_t nfds = 0u;
-                    pfds[nfds].fd = sockFD;
-                    pfds[nfds].events = POLLIN;
-                    pfds[nfds].revents = 0;
-                    nfds++;
-
-                    int wakeFD = [session wakeupReadFD];
-                    if (wakeFD >= 0) {
-                        pfds[nfds].fd = wakeFD;
+                    BOOL readyToRead = k93_stream_has_pending(client->stream);
+                    if (!readyToRead) {
+                        struct pollfd pfds[2];
+                        nfds_t nfds = 0u;
+                        pfds[nfds].fd = sockFD;
                         pfds[nfds].events = POLLIN;
                         pfds[nfds].revents = 0;
                         nfds++;
+
+                        int wakeFD = [session wakeupReadFD];
+                        if (wakeFD >= 0) {
+                            pfds[nfds].fd = wakeFD;
+                            pfds[nfds].events = POLLIN;
+                            pfds[nfds].revents = 0;
+                            nfds++;
+                        }
+
+                        int pr = poll(pfds, nfds, 250);
+                        if (pr < 0) {
+                            if (errno == EINTR) continue;
+                            discErr = k93_netError(K93_MQTT_ERR_IO, @"MQTT poll error");
+                            break;
+                        }
+                        if (pr == 0) continue;
+                        if (nfds > 1u && (pfds[1].revents & POLLIN)) {
+                            k93_wakeup_drain(wakeFD);
+                        }
+                        if (!(pfds[0].revents & (POLLIN | POLLERR | POLLHUP | POLLNVAL))) {
+                            continue;
+                        }
                     }
 
-                    int pr = poll(pfds, nfds, 250);
-                    if (pr < 0) {
-                        if (errno == EINTR) continue;
-                        discErr = k93_netError(K93_MQTT_ERR_IO, @"MQTT poll error");
+                    int prc = k93_mqtt_poll_once(client, 200u);
+                    if (prc == K93_MQTT_ERR_TIMEOUT) continue;
+                    if (prc != K93_MQTT_OK) {
+                        if (![task isCancelled] && prc != K93_MQTT_ERR_DISCONNECTED) {
+                            discErr = k93_netError(prc, @"MQTT stream disconnected");
+                        }
                         break;
                     }
-                    if (pr == 0) continue;
-                    if (nfds > 1u && (pfds[1].revents & POLLIN)) {
-                        k93_wakeup_drain(wakeFD);
-                    }
-                    if (!(pfds[0].revents & (POLLIN | POLLERR | POLLHUP | POLLNVAL))) {
-                        continue;
-                    }
+                    lastActivityMs = k93_now_ms_net();
                 }
-
-                int prc = k93_mqtt_poll_once(client, 200u);
-                if (prc == K93_MQTT_ERR_TIMEOUT) continue;
-                if (prc != K93_MQTT_OK) {
-                    if (![task isCancelled] && prc != K93_MQTT_ERR_DISCONNECTED) {
-                        discErr = k93_netError(prc, @"MQTT stream disconnected");
-                    }
-                    break;
-                }
-                lastActivityMs = k93_now_ms_net();
             }
 
             [session markDisconnected];

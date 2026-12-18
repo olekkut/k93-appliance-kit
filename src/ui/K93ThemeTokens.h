@@ -5,7 +5,7 @@
 
 /*
  * Pure C99 WCAG 2.1 AA/AAA specular glass and semantic token table for
- * K93ApplianceKit v1.0.0 (1024x768 1x IPS LCD, iPad 2 / iOS 8.4.1).
+ * K93ApplianceKit v1.1.0 (1024x768 1x IPS LCD, iPad 2 / iOS 8.4.1).
  *
  * Shared directly by src/ui/K93Theme.m and host C99 WCAG unit tests so
  * production constants and mathematical contrast proofs never drift.

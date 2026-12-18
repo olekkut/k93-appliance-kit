@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# K93ApplianceKit v1.0.0 - Sysroot & Cross-Toolchain Verifier
+# K93ApplianceKit v2.0.0 - Sysroot & Cross-Toolchain Verifier
 # Verifies iPhoneOS9.3.sdk, Darwin cctools, ldid, Mbed TLS 3.6.8 armv7 static
-# archives, and host build/packaging dependencies.
+# archives, installed optional armv7 sysroot libraries, and host dependencies.
 
 set -euo pipefail
 
@@ -9,6 +9,8 @@ SDK="${SDK:-$HOME/k93a-private/tools/ios-sdks/iPhoneOS9.3.sdk}"
 DARWIN_TOOLS="${DARWIN_TOOLS:-$HOME/k93a-private/tools/ios-sdks/darwin-tools/linux/iphone}"
 LEGACY_KIT="${LEGACY_KIT:-$HOME/k93a-private/tools/Legacy-iOS-Kit/bin/linux/x86_64}"
 MBEDTLS_DIR="${MBEDTLS_DIR:-$HOME/k93a-private/tools/ios-libs/mbedtls}"
+OPT_PREFIX="${OPT_PREFIX:-${K93_OPT_LIBS_DIR:-$HOME/k93a-private/tools/ios-libs}}"
+LOCK_FILE="${K93_LOCK_FILE:-/tmp/k93-kit-build.lock}"
 
 PASS_COUNT=0
 FAIL_COUNT=0
@@ -35,8 +37,8 @@ fi
 REQ_FRAMEWORKS=(
     Foundation CoreFoundation UIKit Accelerate CoreGraphics CoreText
     ImageIO QuartzCore CFNetwork Security SystemConfiguration
-    OpenGLES VideoToolbox CoreMedia CoreVideo AVFoundation
-    AudioToolbox CoreAudio CoreMIDI
+    MobileCoreServices OpenGLES VideoToolbox CoreMedia CoreVideo
+    AVFoundation AudioToolbox CoreAudio CoreMIDI
 )
 MISSING_FW=()
 for fw in "${REQ_FRAMEWORKS[@]}"; do
@@ -72,8 +74,9 @@ fi
 
 # 3. Check ldid ad-hoc signer
 if [ -x "$LEGACY_KIT/ldid" ]; then
-    # ldid prints usage and exits non-zero with no args; check --help or output text
-    if LD_LIBRARY_PATH="$LEGACY_KIT/lib" "$LEGACY_KIT/ldid" 2>&1 | grep -qi "usage"; then
+    # ldid prints usage and exits non-zero with no args; capture first to stay pipefail-safe
+    LDID_OUT=$(LD_LIBRARY_PATH="$LEGACY_KIT/lib" "$LEGACY_KIT/ldid" 2>&1 || true)
+    if printf '%s\n' "$LDID_OUT" | grep -qi "usage"; then
         pass "ldid ad-hoc Mach-O signer executable ($LEGACY_KIT/ldid)"
     else
         fail "ldid exists but failed sanity execution check"
@@ -91,18 +94,16 @@ else
 fi
 
 REQ_MBED_LIBS=(libmbedtls.a libmbedx509.a libmbedcrypto.a)
-MBED_OK=1
 for lib in "${REQ_MBED_LIBS[@]}"; do
     libpath="$MBEDTLS_DIR/lib/$lib"
     if [ ! -f "$libpath" ]; then
         fail "Missing Mbed TLS archive: $libpath"
-        MBED_OK=0
     else
-        if LD_LIBRARY_PATH="$DARWIN_TOOLS/lib" "$DARWIN_TOOLS/bin/lipo" -info "$libpath" 2>&1 | grep -q "armv7"; then
+        LIPO_OUT=$(LD_LIBRARY_PATH="$DARWIN_TOOLS/lib" "$DARWIN_TOOLS/bin/lipo" -info "$libpath" 2>&1 || true)
+        if printf '%s\n' "$LIPO_OUT" | grep -q "armv7"; then
             pass "Mbed TLS archive verified armv7: $lib"
         else
             fail "Mbed TLS archive is not armv7: $libpath"
-            MBED_OK=0
         fi
     fi
 done
@@ -125,17 +126,77 @@ cat > "$TMPD/smoke.c" << 'EOF'
 uint32_t k93_sysroot_smoke_fn(uint32_t x) { return (x * 2654435761u) ^ 0x5a5a5a5au; }
 EOF
 
-if clang -target armv7-apple-ios8.0 -arch armv7 -miphoneos-version-min=8.0 -isysroot "$SDK" \
+is_lock_held() {
+    [ -e "$LOCK_FILE" ] || return 1
+    local ino pid
+    ino=$(stat -c %i "$LOCK_FILE" 2>/dev/null) || return 1
+    pid=$$
+    while [ -n "$pid" ] && [ "$pid" -gt 1 ] 2>/dev/null; do
+        if awk -v p="$pid" -v i="$ino" '$1 ~ /^[0-9]+:/ && $2 == "FLOCK" && $5 == p && $6 ~ (":" i "$") { found=1 } END { exit !found }' /proc/locks 2>/dev/null; then
+            return 0
+        fi
+        pid=$(awk '/^PPid:/ { print $2 }' "/proc/$pid/status" 2>/dev/null || true)
+    done
+    return 1
+}
+
+run_locked() {
+    if command -v flock >/dev/null 2>&1 && ! is_lock_held; then
+        flock "$LOCK_FILE" "$@"
+    else
+        "$@"
+    fi
+}
+
+if run_locked clang -target armv7-apple-ios8.0 -arch armv7 -miphoneos-version-min=8.0 -isysroot "$SDK" \
     -Os -std=c99 -Wall -Wextra -Werror -c "$TMPD/smoke.c" -o "$TMPD/smoke.o"; then
-    if LD_LIBRARY_PATH="$DARWIN_TOOLS/lib" "$DARWIN_TOOLS/bin/ar" rcs "$TMPD/libsmoke.a" "$TMPD/smoke.o" && \
-       LD_LIBRARY_PATH="$DARWIN_TOOLS/lib" "$DARWIN_TOOLS/bin/ranlib" "$TMPD/libsmoke.a" && \
-       LD_LIBRARY_PATH="$DARWIN_TOOLS/lib" "$DARWIN_TOOLS/bin/lipo" -info "$TMPD/libsmoke.a" 2>&1 | grep -q "armv7"; then
-        pass "End-to-end armv7-apple-ios8.0 clang + Darwin ar/ranlib smoke build"
+    if run_locked env LD_LIBRARY_PATH="$DARWIN_TOOLS/lib" "$DARWIN_TOOLS/bin/ar" rcs "$TMPD/libsmoke.a" "$TMPD/smoke.o" && \
+       run_locked env LD_LIBRARY_PATH="$DARWIN_TOOLS/lib" "$DARWIN_TOOLS/bin/ranlib" "$TMPD/libsmoke.a"; then
+        SMOKE_LIPO=$(LD_LIBRARY_PATH="$DARWIN_TOOLS/lib" "$DARWIN_TOOLS/bin/lipo" -info "$TMPD/libsmoke.a" 2>&1 || true)
+        if printf '%s\n' "$SMOKE_LIPO" | grep -q "armv7"; then
+            pass "End-to-end armv7-apple-ios8.0 clang + Darwin ar/ranlib smoke build"
+        else
+            fail "Darwin ar/ranlib smoke archive is not armv7"
+        fi
     else
         fail "Darwin ar/ranlib smoke archive failed"
     fi
 else
     fail "armv7-apple-ios8.0 clang smoke compile failed"
+fi
+
+# 7. Report installed optional armv7 sysroot libraries (informational; never fails if absent)
+OPT_LIBS=(
+    "zstd:$OPT_PREFIX/zstd/lib/libzstd.a"
+    "wasm3:$OPT_PREFIX/wasm3/lib/libwasm3.a"
+    "pocketpy:$OPT_PREFIX/pocketpy/lib/libpocketpy.a"
+    "libsodium:$OPT_PREFIX/libsodium/lib/libsodium.a"
+    "libssh:$OPT_PREFIX/libssh/lib/libssh.a"
+    "libcurl:$OPT_PREFIX/libcurl/lib/libcurl.a"
+    "libjpeg-turbo:$OPT_PREFIX/libjpeg-turbo/lib/libturbojpeg.a"
+    "picoc:$OPT_PREFIX/picoc/lib/libpicoc.a"
+    "tinysoundfont:$OPT_PREFIX/tinysoundfont/include/tsf.h"
+)
+OPT_FOUND=0
+for entry in "${OPT_LIBS[@]}"; do
+    name="${entry%%:*}"
+    art="${entry#*:}"
+    if [ -f "$art" ]; then
+        OPT_FOUND=$((OPT_FOUND + 1))
+        if [[ "$art" == *.a ]]; then
+            OPT_LIPO=$(LD_LIBRARY_PATH="$DARWIN_TOOLS/lib" "$DARWIN_TOOLS/bin/lipo" -info "$art" 2>&1 || true)
+            if printf '%s\n' "$OPT_LIPO" | grep -q "armv7"; then
+                pass "Optional armv7 library verified: $name ($(du -h "$art" | awk '{print $1}'))"
+            else
+                fail "Optional library installed but not armv7: $name ($art)"
+            fi
+        else
+            pass "Optional header-only C99 library verified: $name ($(du -h "$art" | awk '{print $1}'))"
+        fi
+    fi
+done
+if [ "$OPT_FOUND" -eq 0 ]; then
+    echo "[INFO] No optional armv7 sysroot libraries installed yet (build via ./sysroot/scripts/build_optional_libs.sh)"
 fi
 
 echo "=== Summary: $PASS_COUNT passed, $FAIL_COUNT failed ==="

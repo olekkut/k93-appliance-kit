@@ -332,6 +332,7 @@ static UIButton *k93_demo_make_pill_button(NSString *title, NSString * _Nullable
 - (void)applyTheme:(K93Theme *)theme {
     if (!theme) return;
     self.theme = theme;
+    if (!self.isViewLoaded) return;
     self.view.backgroundColor = theme.canvasColor;
     [self.gridView applyTheme:theme];
     [self.rssTile applyTheme:theme];
@@ -459,14 +460,20 @@ static UIButton *k93_demo_make_pill_button(NSString *title, NSString * _Nullable
                                           iconName:@"video"
                                              style:K93MenuActionStyleDefault
                                            handler:^{
-        NSString *summary = nil;
-        BOOL ok = [K93KitDemoShell runVideoToolboxLoopbackSummary:&summary];
-        [K93AlertSheetController presentNoticeFrom:weakSelf
-                                             title:ok ? @"VideoToolbox PASS" : @"VideoToolbox Info"
-                                           message:(summary ?: @"Completed")
-                                           okTitle:@"Close"
-                                             theme:weakSelf.theme
-                                        completion:nil];
+        dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+            NSString *summary = nil;
+            BOOL ok = [K93KitDemoShell runVideoToolboxLoopbackSummary:&summary];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                __strong typeof(weakSelf) strongSelf = weakSelf;
+                if (!strongSelf) return;
+                [K93AlertSheetController presentNoticeFrom:strongSelf
+                                                     title:ok ? @"VideoToolbox PASS" : @"VideoToolbox Info"
+                                                   message:(summary ?: @"Completed")
+                                                   okTitle:@"Close"
+                                                     theme:strongSelf.theme
+                                                completion:nil];
+            });
+        });
     }]];
     [menu addAction:[K93MenuAction cancelActionWithTitle:@"Cancel" handler:nil]];
     return menu;
@@ -515,7 +522,7 @@ static UIButton *k93_demo_make_pill_button(NSString *title, NSString * _Nullable
 }
 
 - (void)handleInputTap {
-    K93PromptFieldConfig *hostField = [K93PromptFieldConfig fieldWithPlaceholder:@"192.168.1.1"
+    K93PromptFieldConfig *hostField = [K93PromptFieldConfig fieldWithPlaceholder:@"192.0.2.1"
                                                                      initialText:@"127.0.0.1"
                                                                     keyboardType:UIKeyboardTypeURL];
     hostField.label = @"Appliance Host";
@@ -615,10 +622,11 @@ static UIButton *k93_demo_make_pill_button(NSString *title, NSString * _Nullable
         @"| GLES2 Terminal | 256 KB VRAM | libvterm + Atlas | PASS |\n"
         @"| VideoToolbox | Zero-Copy | H.264 Baseline 3.1 | PASS |\n\n"
         @"## Checklist\n\n"
-        @"- [x] Pure-C99 Core, Net, Markdown, Terminal, H.264 & DSP\n"
-        @"- [x] Updatable Mozilla Root CA bundle over TLS 1.3\n"
-        @"- [x] 1-tap Copy on horizontally scrollable fenced code blocks\n"
-        @"- [ ] Optional sysroot add-ons (libssh 0.12.x, libzstd, PocketPy)\n\n"
+        @"- [x] Pure-C99 Core, Net, Telemetry, UDP/WOL, Crypto v2, Markdown, Terminal, H.264 & DSP\n"
+        @"- [x] HTTP/1.1 Keep-Alive Pool + TLS 1.3 Session Resumption + STARTTLS\n"
+        @"- [x] Bonjour/mDNS LAN Discovery + Keychain/AES-256-GCM SecretStore\n"
+        @"- [x] Circular GLES2 Waterfall Shader + AudioUnit RemoteIO (< 15 ms)\n"
+        @"- [x] Adaptive Split View, Declarative Settings Form & Cmd+/ Shortcut HUD\n\n"
         @"## Minimal Appliance Loop (C99)\n\n"
         @"```c\n"
         @"#include \"K93ApplianceKit.h\"\n\n"
@@ -674,6 +682,7 @@ static UIButton *k93_demo_make_pill_button(NSString *title, NSString * _Nullable
 - (void)applyTheme:(K93Theme *)theme {
     if (!theme) return;
     self.theme = theme;
+    if (!self.isViewLoaded) return;
     self.view.backgroundColor = theme.canvasColor;
     [self.richTextView applyTheme:theme];
 }
@@ -765,7 +774,7 @@ static UIButton *k93_demo_make_pill_button(NSString *title, NSString * _Nullable
                                                                   theme:self.theme];
     __weak typeof(self) weakSelf = self;
     self.accessoryBar.onKeyText = ^(NSString *text, K93KeyModifierFlags mods) {
-        if (!weakSelf) return;
+        if (!weakSelf || weakSelf.waterfallMode) return;
         if (mods & K93KeyModifierControl) {
             NSString *echo = [NSString stringWithFormat:@"^%@", text.uppercaseString];
             [weakSelf.terminalView feedUTF8String:echo];
@@ -776,7 +785,7 @@ static UIButton *k93_demo_make_pill_button(NSString *title, NSString * _Nullable
     };
     self.accessoryBar.onSpecialKey = ^(K93SpecialKey key, K93KeyModifierFlags mods) {
         (void)mods;
-        if (!weakSelf) return;
+        if (!weakSelf || weakSelf.waterfallMode) return;
         if (key == K93SpecialKeyEnter) {
             [weakSelf.terminalView feedUTF8String:@"\r\n\x1b[32mk93@ipad2\x1b[0m:\x1b[34m~\x1b[0m$ "];
         } else if (key == K93SpecialKeyEscape) {
@@ -860,6 +869,7 @@ static UIButton *k93_demo_make_pill_button(NSString *title, NSString * _Nullable
 - (void)applyTheme:(K93Theme *)theme {
     if (!theme) return;
     self.theme = theme;
+    if (!self.isViewLoaded) return;
     self.view.backgroundColor = theme.canvasColor;
     [self applyTerminalPaletteForTheme:theme];
     [self.accessoryBar applyTheme:theme];
@@ -876,7 +886,7 @@ static UIButton *k93_demo_make_pill_button(NSString *title, NSString * _Nullable
     [self.terminalView resetTerminal:YES];
     NSMutableString *s = [NSMutableString string];
     [s appendString:@"\x1b[1;36m+----------------------------------------------------------------------------------+\r\n"];
-    [s appendString:@"| K93ApplianceKit v1.0.0  |  PowerVR SGX543MP2 OpenGL ES 2.0 Terminal (libvterm)   |\r\n"];
+    [s appendString:@"| K93ApplianceKit v2.0.0  |  PowerVR SGX543MP2 OpenGL ES 2.0 Terminal (libvterm)   |\r\n"];
     [s appendString:@"+----------------------------------------------------------------------------------+\x1b[0m\r\n\r\n"];
     [s appendString:@"\x1b[32mk93@ipad2\x1b[0m:\x1b[34m~/appliance\x1b[0m$ uname -a && k93-status --brief\r\n"];
     [s appendString:@"Darwin iPad2,4 14.0.0 armv7 Apple A5 1.0GHz NEON | 512 MB LPDDR2 | iOS 8.4.1\r\n"];
@@ -923,14 +933,21 @@ static UIButton *k93_demo_make_pill_button(NSString *title, NSString * _Nullable
         [self.modeToggleButton setTitle:@"Terminal" forState:UIControlStateNormal];
         UIImage *ic = [K93GlassAssetFactory vectorIconNamed:@"terminal" size:15.0f color:self.theme.accentOnGlassColor];
         [self.modeToggleButton setImage:ic forState:UIControlStateNormal];
-        self.gpuStatsLabel.text = @"GLES2 Dirty-Rect FFT Waterfall (glTexSubImage2D 128x1 row/tick)";
+        self.gpuStatsLabel.text = @"GLES2 Circular Waterfall (uRowOffset zero-memmove 128x1 row/tick)";
         if (!self.waterfallConfigured) {
             self.waterfallConfigured = [self.framebufferView configureWithWidth:128
                                                                          height:96
                                                                     pixelFormat:K93GLESPixelFormatRGBA8];
+            if (self.waterfallConfigured) {
+                [self.framebufferView.renderer resetWaterfall];
+            }
         }
-        [self stepWaterfallRow];
-        [self startWaterfallTimer];
+        if (self.waterfallConfigured) {
+            [self stepWaterfallRow];
+            [self startWaterfallTimer];
+        } else {
+            self.gpuStatsLabel.text = @"GLES2 Waterfall unavailable (context configure failed)";
+        }
     } else {
         [self.waterfallTimer invalidate];
         self.waterfallTimer = nil;
@@ -983,21 +1000,388 @@ static UIButton *k93_demo_make_pill_button(NSString *title, NSString * _Nullable
         rowPixels[x * 4 + 2] = b;
         rowPixels[x * 4 + 3] = 255;
     }
-    CGRect dirty = CGRectMake(0.0f, (CGFloat)self.waterfallRow, 128.0f, 1.0f);
-    [self.framebufferView updateDirtyRect:dirty pixels:rowPixels stride:(128 * 4)];
+    [self.framebufferView uploadWaterfallRow:rowPixels];
     [self.framebufferView renderNow];
     self.waterfallRow = (self.waterfallRow + 1) % 96;
 }
 
 @end
 
-#pragma mark - K93KitDemoShell (4-Tab Universal Showcase Shell)
+#pragma mark - Tab 4: K93DemoWorkspaceViewController (SplitView + Bonjour Discovery + Settings Form)
+
+@interface K93DemoDiscoveryMasterViewController : UIViewController <UITableViewDataSource, UITableViewDelegate>
+@property (nonatomic, strong) K93Theme *theme;
+@property (nonatomic, strong) K93LANDiscovery *discovery;
+@property (nonatomic, strong) UITableView *tableView;
+@property (nonatomic, strong) UIView *headerView;
+@property (nonatomic, strong) UILabel *headerLabel;
+@property (nonatomic, strong) UIButton *scanButton;
+@property (nonatomic, copy) NSArray<K93LANDiscoveredService *> *services;
+@property (nonatomic, copy, nullable) void (^onSelectService)(K93LANDiscoveredService *service);
+- (instancetype)initWithDiscovery:(K93LANDiscovery *)discovery theme:(K93Theme *)theme;
+- (void)applyTheme:(K93Theme *)theme;
+- (void)reloadServices;
+- (void)syncScanButtonTitle;
+@end
+
+@implementation K93DemoDiscoveryMasterViewController
+
+- (instancetype)initWithDiscovery:(K93LANDiscovery *)discovery theme:(K93Theme *)theme {
+    self = [super initWithNibName:nil bundle:nil];
+    if (self) {
+        _discovery = discovery;
+        _theme = theme ?: [K93Theme currentTheme];
+        _services = discovery.discoveredServices ?: @[];
+    }
+    return self;
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.view.backgroundColor = self.theme.canvasColor;
+
+    self.headerView = [[UIView alloc] initWithFrame:CGRectZero];
+    self.headerView.backgroundColor = self.theme.cardColor;
+    [self.view addSubview:self.headerView];
+
+    self.headerLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+    self.headerLabel.font = [UIFont boldSystemFontOfSize:13.0f];
+    self.headerLabel.text = @"LAN Discovery (Bonjour)";
+    self.headerLabel.textColor = self.theme.primaryOnGlassColor;
+    [self.headerView addSubview:self.headerLabel];
+
+    self.scanButton = k93_demo_make_pill_button(@"Scan", @"refresh", self.theme);
+    [self.scanButton addTarget:self action:@selector(handleToggleScan) forControlEvents:UIControlEventTouchUpInside];
+    [self.headerView addSubview:self.scanButton];
+
+    self.tableView = [[UITableView alloc] initWithFrame:CGRectZero style:UITableViewStylePlain];
+    self.tableView.dataSource = self;
+    self.tableView.delegate = self;
+    self.tableView.backgroundColor = self.theme.canvasColor;
+    self.tableView.separatorColor = self.theme.hairlineColor;
+    self.tableView.rowHeight = 56.0f;
+    self.tableView.tableFooterView = [[UIView alloc] initWithFrame:CGRectZero];
+    [self.view addSubview:self.tableView];
+}
+
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    CGRect b = self.view.bounds;
+    CGFloat hdrH = 48.0f;
+    self.headerView.frame = CGRectMake(0.0f, 0.0f, CGRectGetWidth(b), hdrH);
+    CGFloat btnW = 86.0f;
+    self.scanButton.frame = CGRectMake(floorf((float)(CGRectGetWidth(b) - btnW - 10.0f)), 8.0f, btnW, 32.0f);
+    self.headerLabel.frame = CGRectMake(12.0f, 0.0f, floorf((float)(CGRectGetWidth(b) - btnW - 28.0f)), hdrH);
+    self.tableView.frame = CGRectMake(0.0f, hdrH, CGRectGetWidth(b), MAX(0.0f, CGRectGetHeight(b) - hdrH));
+}
+
+- (void)handleToggleScan {
+    if (self.discovery.isBrowsing) {
+        [self.discovery stopBrowsing];
+        [self.scanButton setTitle:@"Scan" forState:UIControlStateNormal];
+    } else {
+        [self.discovery startBrowsingDefaultServices];
+        [self.scanButton setTitle:@"Stop" forState:UIControlStateNormal];
+    }
+}
+
+- (void)reloadServices {
+    self.services = self.discovery.discoveredServices ?: @[];
+    if (self.isViewLoaded) {
+        [self.tableView reloadData];
+    }
+}
+
+- (void)syncScanButtonTitle {
+    if (!self.isViewLoaded) return;
+    [self.scanButton setTitle:(self.discovery.isBrowsing ? @"Stop" : @"Scan") forState:UIControlStateNormal];
+}
+
+- (void)applyTheme:(K93Theme *)theme {
+    if (!theme) return;
+    self.theme = theme;
+    if (!self.isViewLoaded) return;
+    self.view.backgroundColor = theme.canvasColor;
+    self.headerView.backgroundColor = theme.cardColor;
+    self.headerLabel.textColor = theme.primaryOnGlassColor;
+    [self.scanButton setTitleColor:theme.primaryOnGlassColor forState:UIControlStateNormal];
+    [self.scanButton setBackgroundImage:[K93GlassAssetFactory pillImageForTheme:theme] forState:UIControlStateNormal];
+    UIImage *ic = [K93GlassAssetFactory vectorIconNamed:@"refresh" size:14.0f color:theme.accentOnGlassColor];
+    [self.scanButton setImage:ic forState:UIControlStateNormal];
+    self.tableView.backgroundColor = theme.canvasColor;
+    self.tableView.separatorColor = theme.hairlineColor;
+    [self.tableView reloadData];
+}
+
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+    (void)tableView;
+    (void)section;
+    return (NSInteger)self.services.count;
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    static NSString *cellID = @"K93DemoLANCell";
+    UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:cellID];
+    if (!cell) {
+        cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:cellID];
+        cell.textLabel.font = [UIFont boldSystemFontOfSize:14.0f];
+        cell.detailTextLabel.font = [UIFont fontWithName:@"Menlo" size:11.5f] ?: [UIFont systemFontOfSize:11.5f];
+    }
+    cell.backgroundColor = self.theme.canvasColor;
+    cell.textLabel.textColor = self.theme.inkColor;
+    cell.detailTextLabel.textColor = self.theme.secondaryOnGlassColor;
+
+    K93LANDiscoveredService *svc = self.services[(NSUInteger)indexPath.row];
+    cell.textLabel.text = svc.name;
+    NSString *typeLabel = [K93LANDiscovery displayNameForServiceType:svc.serviceType];
+    NSString *addr = svc.resolvedAddress ?: @"resolving";
+    cell.detailTextLabel.text = [NSString stringWithFormat:@"%@ | %@:%u", typeLabel, addr, (unsigned)svc.port];
+    return cell;
+}
+
+- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    if ((NSUInteger)indexPath.row < self.services.count && self.onSelectService) {
+        self.onSelectService(self.services[(NSUInteger)indexPath.row]);
+    }
+}
+
+@end
+
+@interface K93DemoWorkspaceViewController ()
+@property (nonatomic, strong, readwrite) K93SplitViewController *splitViewController;
+@property (nonatomic, strong, readwrite) K93SettingsFormViewController *settingsFormVC;
+@property (nonatomic, strong, readwrite) K93LANDiscovery *lanDiscovery;
+@property (nonatomic, strong) K93DemoDiscoveryMasterViewController *masterVC;
+@end
+
+@implementation K93DemoWorkspaceViewController
+
+- (instancetype)initWithTheme:(nullable K93Theme *)theme {
+    self = [super initWithNibName:nil bundle:nil];
+    if (self) {
+        _theme = theme ?: [K93Theme currentTheme];
+        _topContentInset = 76.0f;
+        _lanDiscovery = [[K93LANDiscovery alloc] init];
+        [self seedDemoLANServices];
+    }
+    return self;
+}
+
+- (void)dealloc {
+    [_lanDiscovery stopBrowsing];
+}
+
+- (void)seedDemoLANServices {
+    K93LANDiscoveredService *beam =
+        [[K93LANDiscoveredService alloc] initWithName:@"Studio-Beam-Host"
+                                          serviceType:K93LANServiceTypeK93Beam
+                                               domain:K93LANDomainLocal
+                                             hostName:@"studio.local"
+                                          ipv4Address:@"127.0.0.1"
+                                          ipv6Address:nil
+                                                 port:49300
+                                        txtRecordDict:@{@"ver": @"1.3.0", @"tls": @"0"}
+                                             lastSeen:[NSDate date]];
+    K93LANDiscoveredService *ssh =
+        [[K93LANDiscoveredService alloc] initWithName:@"Homelab-Gateway"
+                                          serviceType:K93LANServiceTypeSSH
+                                               domain:K93LANDomainLocal
+                                             hostName:@"gateway.local"
+                                          ipv4Address:@"127.0.0.1"
+                                          ipv6Address:nil
+                                                 port:22
+                                        txtRecordDict:@{@"proto": @"ssh2"}
+                                             lastSeen:[NSDate date]];
+    K93LANDiscoveredService *mqtt =
+        [[K93LANDiscoveredService alloc] initWithName:@"Sensors-MQTT"
+                                          serviceType:K93LANServiceTypeMQTT
+                                               domain:K93LANDomainLocal
+                                             hostName:@"mqtt.local"
+                                          ipv4Address:@"127.0.0.1"
+                                          ipv6Address:nil
+                                                 port:1883
+                                        txtRecordDict:@{@"tls": @"1"}
+                                             lastSeen:[NSDate date]];
+    [self.lanDiscovery upsertDiscoveredService:beam];
+    [self.lanDiscovery upsertDiscoveredService:ssh];
+    [self.lanDiscovery upsertDiscoveredService:mqtt];
+}
+
+- (void)setTopContentInset:(CGFloat)topContentInset {
+    if (fabs((double)(_topContentInset - topContentInset)) < 0.5) return;
+    _topContentInset = topContentInset;
+    self.splitViewController.topContentInset = topContentInset;
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.view.backgroundColor = self.theme.canvasColor;
+
+    self.masterVC = [[K93DemoDiscoveryMasterViewController alloc] initWithDiscovery:self.lanDiscovery
+                                                                              theme:self.theme];
+    __weak typeof(self) weakSelf = self;
+    self.lanDiscovery.onServicesChanged = ^(NSArray<K93LANDiscoveredService *> *services) {
+        (void)services;
+        [weakSelf.masterVC reloadServices];
+    };
+
+    K93FormRow *hostRow = [K93FormRow textRowWithKey:@"host"
+                                               title:@"Endpoint Host"
+                                               value:@"127.0.0.1"
+                                         placeholder:@"hostname or IPv4"
+                                        keyboardType:UIKeyboardTypeURL
+                                            onChange:nil];
+    hostRow.required = YES;
+    hostRow.monospaceValue = YES;
+
+    K93FormRow *portRow = [K93FormRow numberRowWithKey:@"port"
+                                                 title:@"Port"
+                                                 value:49300
+                                                   min:1
+                                                   max:65535
+                                                  step:1
+                                                  unit:nil
+                                              onChange:nil];
+
+    K93FormRow *protoRow = [K93FormRow pickerRowWithKey:@"protocol"
+                                                  title:@"Protocol"
+                                                options:@[@"K93Beam LAN", @"VNC / RFB", @"RDP NLA", @"SSHv2", @"MQTT"]
+                                          selectedIndex:0
+                                               onChange:nil];
+
+    K93FormRow *tlsRow = [K93FormRow toggleRowWithKey:@"tls_enabled"
+                                                title:@"TLS 1.3 / STARTTLS"
+                                                value:NO
+                                             onChange:nil];
+
+    K93FormRow *audioRow = [K93FormRow segmentedRowWithKey:@"audio_backend"
+                                                     title:@"Audio Backend"
+                                                   options:@[@"AudioQueue", @"RemoteIO"]
+                                             selectedIndex:1
+                                                  onChange:nil];
+
+    K93FormRow *secretRow = [K93FormRow secretRowWithKey:@"api_secret"
+                                                   title:@"SecretStore Token"
+                                                   value:@""
+                                             placeholder:@"Stored via K93SecretStore"
+                                                onChange:nil];
+
+    K93FormRow *kitInfoRow = [K93FormRow infoRowWithKey:@"sdk_version"
+                                                  title:@"K93ApplianceKit"
+                                                 detail:@"v" K93_APPLIANCE_KIT_VERSION_STRING " (iOS 8.4.1 / armv7)"];
+
+    K93FormRow *drawerAction = [K93FormRow actionRowWithKey:@"toggle_drawer"
+                                                      title:@"Toggle Discovery Drawer / Sidebar"
+                                                   iconName:@"list"
+                                                      style:K93FormActionStylePrimary
+                                                   onAction:^(K93FormRow *row) {
+        (void)row;
+        if (weakSelf.splitViewController.isCollapsedToDrawer) {
+            [weakSelf.splitViewController toggleDrawerAnimated:YES];
+        } else {
+            [weakSelf.splitViewController toggleMasterAnimated:YES];
+        }
+    }];
+
+    NSArray<K93FormSection *> *sections = @[
+        [K93FormSection sectionWithTitle:@"Endpoint Configuration"
+                                  footer:@"Tap a Bonjour service on the left to populate host and port."
+                                    rows:@[hostRow, portRow, protoRow, tlsRow]],
+        [K93FormSection sectionWithTitle:@"v2.0.0 Runtime & Secrets"
+                                  footer:@"Secrets are stored in iOS Keychain or AES-256-GCM 0600 fallback vault."
+                                    rows:@[audioRow, secretRow, kitInfoRow, drawerAction]]
+    ];
+
+    self.settingsFormVC = [[K93SettingsFormViewController alloc] initWithSections:sections theme:self.theme];
+    self.settingsFormVC.formTitle = @"Declarative Settings & SecretStore";
+    self.settingsFormVC.submitButtonTitle = @"Validate & Save";
+    self.settingsFormVC.onSubmit = ^(NSDictionary<NSString *, id> *values) {
+        NSString *host = [values[@"host"] isKindOfClass:[NSString class]] ? values[@"host"] : @"";
+        NSString *token = [values[@"api_secret"] isKindOfClass:[NSString class]] ? values[@"api_secret"] : @"";
+        BOOL secretSaved = YES;
+        NSError *secErr = nil;
+        if (token.length > 0) {
+            secretSaved = [[K93SecretStore sharedStore] setString:token
+                                                       forAccount:@"demo_workspace_token"
+                                                          service:@"org.olekkut.k93kitdemo"
+                                                            error:&secErr];
+        }
+        [[K93TelemetryRecorder sharedRecorder] logLevel:secretSaved ? K93_TELEMETRY_LEVEL_INFO : K93_TELEMETRY_LEVEL_WARN
+                                               category:K93_TELEMETRY_CAT_UI
+                                              subsystem:@"demo.workspace"
+                                                  event:@"settings_saved"
+                                                message:secretSaved ? @"Saved declarative settings form" : @"Settings saved but SecretStore write failed"
+                                                 fields:@{@"host": host, @"has_secret": @(token.length > 0), @"secret_saved": @(secretSaved)}];
+        if (weakSelf.view) {
+            NSString *toastMsg = secretSaved
+                ? [NSString stringWithFormat:@"Saved config for %@", host]
+                : [NSString stringWithFormat:@"SecretStore error: %@", secErr.localizedDescription ?: @"write failed"];
+            [K93ToastView showInView:weakSelf.view
+                             message:toastMsg
+                            iconName:secretSaved ? @"check" : @"warning"
+                               theme:weakSelf.theme
+                            duration:2.2];
+        }
+    };
+
+    self.masterVC.onSelectService = ^(K93LANDiscoveredService *svc) {
+        [weakSelf.settingsFormVC setValue:(svc.resolvedAddress ?: svc.hostName ?: @"127.0.0.1") forKey:@"host"];
+        [weakSelf.settingsFormVC setValue:@((NSInteger)svc.port) forKey:@"port"];
+        NSString *tlsFlag = [svc txtValueForKey:@"tls"];
+        if (tlsFlag.length > 0) {
+            [weakSelf.settingsFormVC setValue:@([tlsFlag isEqualToString:@"1"]) forKey:@"tls_enabled"];
+        }
+        [weakSelf.settingsFormVC reloadForm];
+        if (weakSelf.splitViewController.isCollapsedToDrawer) {
+            [weakSelf.splitViewController setDrawerOpen:NO animated:YES];
+        }
+    };
+
+    self.splitViewController = [[K93SplitViewController alloc] initWithMasterViewController:self.masterVC
+                                                                       detailViewController:self.settingsFormVC
+                                                                                      theme:self.theme];
+    self.splitViewController.masterWidth = 300.0f;
+    self.splitViewController.splitBreakpointWidth = 820.0f;
+    self.splitViewController.topContentInset = self.topContentInset;
+
+    [self addChildViewController:self.splitViewController];
+    self.splitViewController.view.frame = self.view.bounds;
+    self.splitViewController.view.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [self.view addSubview:self.splitViewController.view];
+    [self.splitViewController didMoveToParentViewController:self];
+}
+
+- (void)viewWillDisappear:(BOOL)animated {
+    [super viewWillDisappear:animated];
+    [self.lanDiscovery stopBrowsing];
+    [self.masterVC syncScanButtonTitle];
+}
+
+- (void)applyTheme:(K93Theme *)theme {
+    if (!theme) return;
+    self.theme = theme;
+    if (!self.isViewLoaded) return;
+    self.view.backgroundColor = theme.canvasColor;
+    [self.masterVC applyTheme:theme];
+    [self.settingsFormVC applyTheme:theme];
+    [self.splitViewController applyTheme:theme];
+}
+
+@end
+
+#pragma mark - K93KitDemoShell (6-Tab Universal Showcase Shell)
 
 @interface K93KitDemoShell ()
 @property (nonatomic, strong, readwrite) K93DemoDashboardViewController *dashboardVC;
 @property (nonatomic, strong, readwrite) K93DemoMarkdownViewController *markdownVC;
 @property (nonatomic, strong, readwrite) K93DemoGPUTermViewController *gpuTermVC;
+@property (nonatomic, strong, readwrite) K93DemoWorkspaceViewController *workspaceVC;
+@property (nonatomic, strong, readwrite) K93TelemetryInspectorViewController *telemetryVC;
 @property (nonatomic, strong, readwrite) K93DiagnosticsViewController *diagnosticsVC;
+@property (nonatomic, strong, readwrite, nullable) K93ShortcutHUDView *shortcutHUD;
+@property (nonatomic, copy) NSArray<UIKeyCommand *> *hudKeyCommands;
+@property (nonatomic, assign) BOOL selfTestRunning;
 @end
 
 @implementation K93KitDemoShell
@@ -1008,6 +1392,12 @@ static UIButton *k93_demo_make_pill_button(NSString *title, NSString * _Nullable
     K93DemoDashboardViewController *dash = [[K93DemoDashboardViewController alloc] initWithTheme:resolved];
     K93DemoMarkdownViewController *md = [[K93DemoMarkdownViewController alloc] initWithTheme:resolved];
     K93DemoGPUTermViewController *gpu = [[K93DemoGPUTermViewController alloc] initWithTheme:resolved];
+    K93DemoWorkspaceViewController *work = [[K93DemoWorkspaceViewController alloc] initWithTheme:resolved];
+    K93TelemetryInspectorViewController *tel =
+        [[K93TelemetryInspectorViewController alloc] initWithRecorder:[K93TelemetryRecorder sharedRecorder]
+                                                                theme:resolved];
+    tel.topContentInset = 76.0f;
+
     K93DiagnosticsViewController *diag = [[K93DiagnosticsViewController alloc] initWithTheme:resolved];
     diag.appDisplayName = @"K93KitDemo";
     diag.appVersionString = @K93_APPLIANCE_KIT_VERSION_STRING;
@@ -1016,8 +1406,10 @@ static UIButton *k93_demo_make_pill_button(NSString *title, NSString * _Nullable
     NSArray<K93ShellTabItem *> *items = @[
         [K93ShellTabItem itemWithTitle:@"Dashboard" iconName:@"dashboard" viewController:dash],
         [K93ShellTabItem itemWithTitle:@"Markdown" iconName:@"markdown" viewController:md],
-        [K93ShellTabItem itemWithTitle:@"GPU & Term" iconName:@"terminal" viewController:gpu],
-        [K93ShellTabItem itemWithTitle:@"Diagnostics" iconName:@"diagnostics" viewController:diag]
+        [K93ShellTabItem itemWithTitle:@"GPU" iconName:@"terminal" viewController:gpu],
+        [K93ShellTabItem itemWithTitle:@"Workspace" iconName:@"network" viewController:work],
+        [K93ShellTabItem itemWithTitle:@"Telemetry" iconName:@"list" viewController:tel],
+        [K93ShellTabItem itemWithTitle:@"Diag" iconName:@"diagnostics" viewController:diag]
     ];
 
     self = [super initWithItems:items theme:resolved];
@@ -1025,26 +1417,43 @@ static UIButton *k93_demo_make_pill_button(NSString *title, NSString * _Nullable
         _dashboardVC = dash;
         _markdownVC = md;
         _gpuTermVC = gpu;
+        _workspaceVC = work;
+        _telemetryVC = tel;
         _diagnosticsVC = diag;
         self.diagnosticsVC.topContentInset = 76.0f;
 
-        self.leftStatusText = @"K93Kit v1.0";
+        _hudKeyCommands = [K93ShortcutHUDView hudKeyCommandsWithToggleAction:@selector(handleToggleShortcutHUD:)
+                                                               dismissAction:@selector(handleDismissShortcutHUD:)];
+
+        self.leftStatusText = @"K93Kit v2.0";
         self.leftStatusIconName = @"spark";
         self.leftStatusAccentBarVisible = YES;
 
         __weak typeof(self) weakSelf = self;
-        K93ShellActionItem *h264Act = [K93ShellActionItem pillActionWithTitle:@"H.264 Test"
+        K93ShellActionItem *hudAct = [K93ShellActionItem circleActionWithIconName:@"keyboard"
+                                                               accessibilityLabel:@"Shortcuts (Cmd+/)"
+                                                                          handler:^(UIView *anchorView) {
+            (void)anchorView;
+            [weakSelf toggleShortcutHUD];
+        }];
+        K93ShellActionItem *h264Act = [K93ShellActionItem pillActionWithTitle:@"H.264"
                                                                      iconName:@"video"
                                                                       handler:^(UIView *anchorView) {
             (void)anchorView;
-            NSString *summary = nil;
-            BOOL ok = [K93KitDemoShell runVideoToolboxLoopbackSummary:&summary];
-            [K93AlertSheetController presentNoticeFrom:weakSelf
-                                                 title:ok ? @"H.264 Loopback PASS" : @"H.264 Loopback Info"
-                                               message:(summary ?: @"Completed")
-                                               okTitle:@"OK"
-                                                 theme:weakSelf.currentTheme
-                                            completion:nil];
+            dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+                NSString *summary = nil;
+                BOOL ok = [K93KitDemoShell runVideoToolboxLoopbackSummary:&summary];
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    __strong typeof(weakSelf) strongSelf = weakSelf;
+                    if (!strongSelf) return;
+                    [K93AlertSheetController presentNoticeFrom:strongSelf
+                                                         title:ok ? @"H.264 Loopback PASS" : @"H.264 Loopback Info"
+                                                       message:(summary ?: @"Completed")
+                                                       okTitle:@"OK"
+                                                         theme:strongSelf.currentTheme
+                                                    completion:nil];
+                });
+            });
         }];
         K93ShellActionItem *menuAct = [K93ShellActionItem circleActionWithIconName:@"settings"
                                                                 accessibilityLabel:@"Controls"
@@ -1053,28 +1462,71 @@ static UIButton *k93_demo_make_pill_button(NSString *title, NSString * _Nullable
             [menu setAnchorView:anchorView rect:anchorView.bounds];
             [menu presentFromViewController:weakSelf];
         }];
-        self.rightActionItems = @[h264Act, menuAct];
+        self.rightActionItems = @[hudAct, h264Act, menuAct];
 
         diag.onRunSelfTest = ^(K93DiagnosticsViewController *controller) {
             (void)controller;
-            [weakSelf showToast:@"Running 80+ silicon self-tests..." iconName:@"cpu"];
+            __strong typeof(weakSelf) strongStart = weakSelf;
+            if (!strongStart) return;
+            if (strongStart.selfTestRunning) {
+                [strongStart showToast:@"Self-test already running..." iconName:@"cpu"];
+                return;
+            }
+            strongStart.selfTestRunning = YES;
+            [strongStart showToast:@"Running 120+ v2.0.0 silicon self-tests..." iconName:@"cpu"];
             dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
                 K93SelfTestSummary summary = [K93KitSelfTest runSelfTestWithSummary];
                 dispatch_async(dispatch_get_main_queue(), ^{
+                    __strong typeof(weakSelf) strongEnd = weakSelf;
+                    if (!strongEnd) return;
+                    strongEnd.selfTestRunning = NO;
                     NSString *msg = [NSString stringWithFormat:@"Passed: %ld | Failed: %ld | Peak RSS: %.2f MB",
                                      (long)summary.passed, (long)summary.failed, summary.peakRSSMB];
-                    [K93AlertSheetController presentNoticeFrom:weakSelf
+                    [K93AlertSheetController presentNoticeFrom:strongEnd
                                                          title:(summary.failed == 0) ? @"Self-Test PASS" : @"Self-Test FAIL"
                                                        message:msg
                                                        okTitle:@"OK"
-                                                         theme:weakSelf.currentTheme
+                                                         theme:strongEnd.currentTheme
                                                     completion:nil];
-                    [weakSelf.diagnosticsVC refreshMetrics];
+                    [strongEnd.diagnosticsVC refreshMetrics];
+                    [strongEnd.telemetryVC refreshTelemetry];
                 });
             });
         };
     }
     return self;
+}
+
+- (NSArray<UIKeyCommand *> *)keyCommands {
+    NSArray<UIKeyCommand *> *base = [super keyCommands] ?: @[];
+    if (self.hudKeyCommands.count == 0) {
+        return base;
+    }
+    return [base arrayByAddingObjectsFromArray:self.hudKeyCommands];
+}
+
+- (void)handleToggleShortcutHUD:(UIKeyCommand *)cmd {
+    (void)cmd;
+    [self toggleShortcutHUD];
+}
+
+- (void)handleDismissShortcutHUD:(UIKeyCommand *)cmd {
+    (void)cmd;
+    if (self.shortcutHUD.isVisible) {
+        [self.shortcutHUD hideAnimated:YES];
+    }
+}
+
+- (void)toggleShortcutHUD {
+    if (!self.isViewLoaded) return;
+    if (!self.shortcutHUD) {
+        self.shortcutHUD = [[K93ShortcutHUDView alloc] initWithTitle:@"K93KitDemo v2.0.0 Shortcuts"
+                                                              groups:[K93ShortcutHUDView defaultApplianceShortcutGroups]
+                                                               theme:self.currentTheme];
+    } else {
+        [self.shortcutHUD applyTheme:self.currentTheme];
+    }
+    [self.shortcutHUD toggleInView:self.view animated:YES];
 }
 
 - (void)viewDidLayoutSubviews {
@@ -1083,6 +1535,8 @@ static UIButton *k93_demo_make_pill_button(NSString *title, NSString * _Nullable
     self.dashboardVC.topContentInset = inset;
     self.markdownVC.topContentInset = inset;
     self.gpuTermVC.topContentInset = inset;
+    self.workspaceVC.topContentInset = inset;
+    self.telemetryVC.topContentInset = inset;
     self.diagnosticsVC.topContentInset = inset;
 }
 
@@ -1091,7 +1545,10 @@ static UIButton *k93_demo_make_pill_button(NSString *title, NSString * _Nullable
     [self.dashboardVC applyTheme:theme];
     [self.markdownVC applyTheme:theme];
     [self.gpuTermVC applyTheme:theme];
+    [self.workspaceVC applyTheme:theme];
+    [self.telemetryVC applyTheme:theme];
     [self.diagnosticsVC applyTheme:theme];
+    [self.shortcutHUD applyTheme:theme];
 }
 
 + (BOOL)runVideoToolboxLoopbackSummary:(NSString * _Nullable * _Nullable)outSummary {

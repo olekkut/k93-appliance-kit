@@ -833,7 +833,7 @@ static UIImage * _Nullable k93_roundedFrostedImage(UIImage * _Nullable cropped,
 
 - (void)applyTheme:(K93Theme *)theme {
     [super applyTheme:theme];
-    if (!self.isViewLoaded) return;
+    if (!self.isViewLoaded || !self.tableView) return;
 
     self.titleLabel.textColor = self.theme.primaryOnGlassColor;
     self.messageLabel.textColor = self.theme.secondaryOnGlassColor;
@@ -1307,7 +1307,7 @@ static UIImage * _Nullable k93_roundedFrostedImage(UIImage * _Nullable cropped,
 
 - (void)applyTheme:(K93Theme *)theme {
     [super applyTheme:theme];
-    if (!self.isViewLoaded) return;
+    if (!self.isViewLoaded || !self.titleLabel) return;
     self.titleLabel.textColor = self.theme.primaryOnGlassColor;
     self.messageLabel.textColor = self.theme.secondaryOnGlassColor;
     self.buttonDivider.backgroundColor = self.theme.hairlineColor;
@@ -1756,7 +1756,7 @@ static UIImage * _Nullable k93_roundedFrostedImage(UIImage * _Nullable cropped,
 
 - (void)applyTheme:(K93Theme *)theme {
     [super applyTheme:theme];
-    if (!self.isViewLoaded) return;
+    if (!self.isViewLoaded || !self.titleLabel) return;
 
     self.titleLabel.textColor = self.theme.primaryOnGlassColor;
     self.messageLabel.textColor = self.theme.secondaryOnGlassColor;
@@ -1971,6 +1971,569 @@ static UIImage * _Nullable k93_roundedFrostedImage(UIImage * _Nullable cropped,
     NSUInteger idx = (NSUInteger)textField.tag;
     if (idx + 1 < self.mutableTextFields.count) {
         [self.mutableTextFields[idx + 1] becomeFirstResponder];
+    } else {
+        [self handleConfirmTap:textField];
+    }
+    return YES;
+}
+
+@end
+
+#pragma mark - K93CredentialsPromptSheet
+
+@interface K93CredentialsPromptSheet () <UITextFieldDelegate>
+@property (nonatomic, strong) UILabel *titleLabel;
+@property (nonatomic, strong) UIView *errorBannerView;
+@property (nonatomic, strong) UILabel *errorBannerLabel;
+@property (nonatomic, strong) UILabel *usernameFieldLabel;
+@property (nonatomic, strong, readwrite, nullable) UITextField *usernameTextField;
+@property (nonatomic, strong) UILabel *passwordFieldLabel;
+@property (nonatomic, strong, readwrite) UITextField *passwordTextField;
+@property (nonatomic, strong) UILabel *rememberLabel;
+@property (nonatomic, strong, readwrite) UISwitch *rememberSwitch;
+@property (nonatomic, strong) UIView *buttonDivider;
+@property (nonatomic, strong) UIButton *cancelButton;
+@property (nonatomic, strong) UIButton *confirmButton;
+@property (nonatomic, assign) BOOL didFocusInitialField;
+@end
+
+@implementation K93CredentialsPromptSheet
+
+- (instancetype)initWithTheme:(nullable K93Theme *)theme {
+    self = [super initWithTheme:theme];
+    if (self) {
+        _showUsernameField = YES;
+        _usernamePlaceholder = @"Username";
+        _passwordPlaceholder = @"Password";
+        _rememberCredentials = YES;
+        _showRememberToggle = YES;
+        _confirmTitle = @"Connect";
+        _cancelTitle = @"Cancel";
+        _passwordKeyboardType = UIKeyboardTypeDefault;
+        _securePasswordEntry = YES;
+        _preferredWidth = 400.0f;
+    }
+    return self;
+}
+
+- (void)dealloc {
+    _usernameTextField.delegate = nil;
+    _passwordTextField.delegate = nil;
+    _passwordTextField.text = @"";
+}
+
++ (instancetype)presentFrom:(UIViewController *)presenter
+                      title:(nullable NSString *)title
+                errorBanner:(nullable NSString *)errorBanner
+          showUsernameField:(BOOL)showUsernameField
+            initialUsername:(nullable NSString *)initialUsername
+        passwordPlaceholder:(nullable NSString *)passwordPlaceholder
+         showRememberToggle:(BOOL)showRememberToggle
+          rememberDefaultOn:(BOOL)rememberDefaultOn
+               confirmTitle:(nullable NSString *)confirmTitle
+                      theme:(nullable K93Theme *)theme
+                   onSubmit:(void (^)(NSString *username, NSString *password, BOOL remember))onSubmit
+                   onCancel:(nullable void (^)(void))onCancel {
+    K93CredentialsPromptSheet *sheet = [[K93CredentialsPromptSheet alloc] initWithTheme:theme];
+    sheet.promptTitle = title;
+    sheet.errorBannerText = errorBanner;
+    sheet.showUsernameField = showUsernameField;
+    sheet.initialUsername = initialUsername;
+    if (passwordPlaceholder.length > 0) {
+        sheet.passwordPlaceholder = passwordPlaceholder;
+    }
+    sheet.showRememberToggle = showRememberToggle;
+    sheet.rememberCredentials = rememberDefaultOn;
+    if (confirmTitle.length > 0) {
+        sheet.confirmTitle = confirmTitle;
+    }
+    sheet.onSubmit = onSubmit;
+    sheet.onCancel = onCancel;
+    [sheet presentFromViewController:presenter];
+    return sheet;
+}
+
+- (NSString *)resolvedPasswordLabelText {
+    if (!self.securePasswordEntry && self.passwordPlaceholder.length > 0) {
+        return self.passwordPlaceholder;
+    }
+    return @"Password";
+}
+
+- (void)setPromptTitle:(nullable NSString *)promptTitle {
+    _promptTitle = [promptTitle copy];
+    if (self.isViewLoaded) {
+        self.titleLabel.text = _promptTitle;
+        [self layoutCardContainer];
+    }
+}
+
+- (void)setErrorBannerText:(nullable NSString *)errorBannerText {
+    _errorBannerText = [errorBannerText copy];
+    if (self.isViewLoaded) {
+        self.errorBannerLabel.text = _errorBannerText;
+        [self layoutCardContainer];
+    }
+}
+
+- (void)setShowUsernameField:(BOOL)showUsernameField {
+    _showUsernameField = showUsernameField;
+    if (self.isViewLoaded) {
+        self.usernameFieldLabel.hidden = !showUsernameField;
+        self.usernameTextField.hidden = !showUsernameField;
+        [self layoutCardContainer];
+    }
+}
+
+- (void)setUsernamePlaceholder:(nullable NSString *)usernamePlaceholder {
+    _usernamePlaceholder = [usernamePlaceholder copy];
+    if (self.isViewLoaded) {
+        [self applyFieldPlaceholders];
+    }
+}
+
+- (void)setPasswordPlaceholder:(nullable NSString *)passwordPlaceholder {
+    _passwordPlaceholder = [passwordPlaceholder copy];
+    if (self.isViewLoaded) {
+        self.passwordFieldLabel.text = [self resolvedPasswordLabelText];
+        [self applyFieldPlaceholders];
+    }
+}
+
+- (void)setInitialUsername:(nullable NSString *)initialUsername {
+    _initialUsername = [initialUsername copy];
+    if (self.isViewLoaded && self.usernameTextField) {
+        self.usernameTextField.text = _initialUsername ?: @"";
+    }
+}
+
+- (void)setRememberCredentials:(BOOL)rememberCredentials {
+    _rememberCredentials = rememberCredentials;
+    if (self.isViewLoaded && self.rememberSwitch) {
+        [self.rememberSwitch setOn:rememberCredentials animated:NO];
+    }
+}
+
+- (void)setShowRememberToggle:(BOOL)showRememberToggle {
+    _showRememberToggle = showRememberToggle;
+    if (self.isViewLoaded) {
+        self.rememberLabel.hidden = !showRememberToggle;
+        self.rememberSwitch.hidden = !showRememberToggle;
+        [self layoutCardContainer];
+    }
+}
+
+- (void)setConfirmTitle:(NSString *)confirmTitle {
+    _confirmTitle = (confirmTitle.length > 0) ? [confirmTitle copy] : @"Connect";
+    if (self.isViewLoaded) {
+        [self.confirmButton setTitle:_confirmTitle forState:UIControlStateNormal];
+    }
+}
+
+- (void)setCancelTitle:(NSString *)cancelTitle {
+    _cancelTitle = (cancelTitle.length > 0) ? [cancelTitle copy] : @"Cancel";
+    if (self.isViewLoaded) {
+        [self.cancelButton setTitle:_cancelTitle forState:UIControlStateNormal];
+    }
+}
+
+- (void)setPasswordKeyboardType:(UIKeyboardType)passwordKeyboardType {
+    _passwordKeyboardType = passwordKeyboardType;
+    if (self.isViewLoaded && self.passwordTextField) {
+        self.passwordTextField.keyboardType = passwordKeyboardType;
+        if (self.passwordTextField.isFirstResponder) {
+            [self.passwordTextField reloadInputViews];
+        }
+    }
+}
+
+- (void)setSecurePasswordEntry:(BOOL)securePasswordEntry {
+    _securePasswordEntry = securePasswordEntry;
+    if (self.isViewLoaded && self.passwordTextField) {
+        self.passwordTextField.secureTextEntry = securePasswordEntry;
+        self.passwordFieldLabel.text = [self resolvedPasswordLabelText];
+        if (self.passwordTextField.isFirstResponder) {
+            [self.passwordTextField reloadInputViews];
+        }
+    }
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    UIView *card = self.cardContainerView;
+
+    self.titleLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+    self.titleLabel.font = [UIFont fontWithName:@"HelveticaNeue-Bold" size:17.0f] ?: [UIFont boldSystemFontOfSize:17.0f];
+    self.titleLabel.textAlignment = NSTextAlignmentCenter;
+    self.titleLabel.numberOfLines = 2;
+    self.titleLabel.text = self.promptTitle;
+    [card addSubview:self.titleLabel];
+
+    self.errorBannerView = [[UIView alloc] initWithFrame:CGRectZero];
+    self.errorBannerView.layer.cornerRadius = 8.0f;
+    self.errorBannerView.layer.borderWidth = 1.0f;
+    [card addSubview:self.errorBannerView];
+
+    self.errorBannerLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+    self.errorBannerLabel.font = [UIFont fontWithName:@"HelveticaNeue-Medium" size:13.0f] ?: [UIFont systemFontOfSize:13.0f];
+    self.errorBannerLabel.textAlignment = NSTextAlignmentLeft;
+    self.errorBannerLabel.numberOfLines = 4;
+    self.errorBannerLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+    self.errorBannerLabel.text = self.errorBannerText;
+    [self.errorBannerView addSubview:self.errorBannerLabel];
+
+    self.usernameFieldLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+    self.usernameFieldLabel.font = [UIFont fontWithName:@"HelveticaNeue-Medium" size:12.0f] ?: [UIFont systemFontOfSize:12.0f];
+    self.usernameFieldLabel.text = @"Username";
+    [card addSubview:self.usernameFieldLabel];
+
+    UITextField *userTF = [[UITextField alloc] initWithFrame:CGRectZero];
+    userTF.tag = 0;
+    userTF.delegate = self;
+    userTF.font = [UIFont fontWithName:@"HelveticaNeue" size:15.0f] ?: [UIFont systemFontOfSize:15.0f];
+    userTF.borderStyle = UITextBorderStyleNone;
+    userTF.layer.cornerRadius = 8.0f;
+    userTF.layer.borderWidth = 1.0f;
+    userTF.leftView = [[UIView alloc] initWithFrame:CGRectMake(0.0f, 0.0f, 10.0f, 44.0f)];
+    userTF.leftViewMode = UITextFieldViewModeAlways;
+    userTF.rightView = [[UIView alloc] initWithFrame:CGRectMake(0.0f, 0.0f, 8.0f, 44.0f)];
+    userTF.rightViewMode = UITextFieldViewModeUnlessEditing;
+    userTF.text = self.initialUsername ?: @"";
+    userTF.keyboardType = UIKeyboardTypeASCIICapable;
+    userTF.autocapitalizationType = UITextAutocapitalizationTypeNone;
+    userTF.autocorrectionType = UITextAutocorrectionTypeNo;
+    userTF.clearButtonMode = UITextFieldViewModeWhileEditing;
+    userTF.returnKeyType = UIReturnKeyNext;
+    [card addSubview:userTF];
+    self.usernameTextField = userTF;
+
+    self.passwordFieldLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+    self.passwordFieldLabel.font = [UIFont fontWithName:@"HelveticaNeue-Medium" size:12.0f] ?: [UIFont systemFontOfSize:12.0f];
+    self.passwordFieldLabel.text = [self resolvedPasswordLabelText];
+    [card addSubview:self.passwordFieldLabel];
+
+    UITextField *passTF = [[UITextField alloc] initWithFrame:CGRectZero];
+    passTF.tag = 1;
+    passTF.delegate = self;
+    passTF.font = [UIFont fontWithName:@"HelveticaNeue" size:15.0f] ?: [UIFont systemFontOfSize:15.0f];
+    passTF.borderStyle = UITextBorderStyleNone;
+    passTF.layer.cornerRadius = 8.0f;
+    passTF.layer.borderWidth = 1.0f;
+    passTF.leftView = [[UIView alloc] initWithFrame:CGRectMake(0.0f, 0.0f, 10.0f, 44.0f)];
+    passTF.leftViewMode = UITextFieldViewModeAlways;
+    passTF.rightView = [[UIView alloc] initWithFrame:CGRectMake(0.0f, 0.0f, 8.0f, 44.0f)];
+    passTF.rightViewMode = UITextFieldViewModeUnlessEditing;
+    passTF.keyboardType = self.passwordKeyboardType;
+    passTF.autocapitalizationType = UITextAutocapitalizationTypeNone;
+    passTF.autocorrectionType = UITextAutocorrectionTypeNo;
+    passTF.secureTextEntry = self.securePasswordEntry;
+    passTF.clearButtonMode = UITextFieldViewModeWhileEditing;
+    passTF.returnKeyType = UIReturnKeyGo;
+    [card addSubview:passTF];
+    self.passwordTextField = passTF;
+
+    self.rememberLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+    self.rememberLabel.font = [UIFont fontWithName:@"HelveticaNeue-Medium" size:14.0f] ?: [UIFont systemFontOfSize:14.0f];
+    self.rememberLabel.text = @"Remember credentials";
+    [card addSubview:self.rememberLabel];
+
+    UISwitch *sw = [[UISwitch alloc] initWithFrame:CGRectZero];
+    sw.on = self.rememberCredentials;
+    [sw addTarget:self action:@selector(handleRememberSwitchChanged:) forControlEvents:UIControlEventValueChanged];
+    [card addSubview:sw];
+    self.rememberSwitch = sw;
+
+    self.buttonDivider = [[UIView alloc] initWithFrame:CGRectZero];
+    [card addSubview:self.buttonDivider];
+
+    self.cancelButton = [UIButton buttonWithType:UIButtonTypeCustom];
+    [self.cancelButton setTitle:self.cancelTitle forState:UIControlStateNormal];
+    self.cancelButton.titleLabel.font = [UIFont fontWithName:@"HelveticaNeue-Medium" size:15.0f] ?: [UIFont systemFontOfSize:15.0f];
+    [self.cancelButton addTarget:self action:@selector(handleCancelTap:) forControlEvents:UIControlEventTouchUpInside];
+    [card addSubview:self.cancelButton];
+
+    self.confirmButton = [UIButton buttonWithType:UIButtonTypeCustom];
+    [self.confirmButton setTitle:self.confirmTitle forState:UIControlStateNormal];
+    self.confirmButton.titleLabel.font = [UIFont fontWithName:@"HelveticaNeue-Bold" size:15.0f] ?: [UIFont boldSystemFontOfSize:15.0f];
+    [self.confirmButton addTarget:self action:@selector(handleConfirmTap:) forControlEvents:UIControlEventTouchUpInside];
+    [card addSubview:self.confirmButton];
+
+    [self applyTheme:self.theme];
+}
+
+- (void)viewDidAppear:(BOOL)animated {
+    [super viewDidAppear:animated];
+    if (!self.didFocusInitialField && self.view.window != nil) {
+        self.didFocusInitialField = YES;
+        if (self.showUsernameField && self.usernameTextField.text.length == 0) {
+            [self.usernameTextField becomeFirstResponder];
+        } else {
+            [self.passwordTextField becomeFirstResponder];
+        }
+    }
+}
+
+- (void)applyFieldPlaceholders {
+    if (!self.usernameTextField && !self.passwordTextField) return;
+    UIColor *phColor = self.theme.secondaryOnGlassColor ?: [UIColor grayColor];
+    if (self.usernameTextField) {
+        NSString *uPh = (self.usernamePlaceholder.length > 0) ? self.usernamePlaceholder : @"Username";
+        self.usernameTextField.attributedPlaceholder = [[NSAttributedString alloc] initWithString:uPh
+                                                                                       attributes:@{
+            NSForegroundColorAttributeName: phColor
+        }];
+    }
+    if (self.passwordTextField) {
+        NSString *pPh = (self.passwordPlaceholder.length > 0) ? self.passwordPlaceholder : @"Password";
+        self.passwordTextField.attributedPlaceholder = [[NSAttributedString alloc] initWithString:pPh
+                                                                                       attributes:@{
+            NSForegroundColorAttributeName: phColor
+        }];
+    }
+}
+
+- (void)applyTheme:(K93Theme *)theme {
+    [super applyTheme:theme];
+    if (!self.isViewLoaded || !self.usernameTextField || !self.passwordTextField) return;
+
+    self.titleLabel.textColor = self.theme.primaryOnGlassColor;
+    self.usernameFieldLabel.textColor = self.theme.secondaryOnGlassColor;
+    self.passwordFieldLabel.textColor = self.theme.secondaryOnGlassColor;
+    self.rememberLabel.textColor = self.theme.primaryOnGlassColor;
+    self.buttonDivider.backgroundColor = self.theme.hairlineColor;
+
+    if (self.theme.isEInk) {
+        self.errorBannerView.backgroundColor = [UIColor whiteColor];
+        self.errorBannerView.layer.borderWidth = 1.5f;
+        self.errorBannerView.layer.borderColor = [UIColor blackColor].CGColor;
+        self.errorBannerLabel.textColor = self.theme.destructiveOnGlassColor;
+    } else if (self.theme.isDark) {
+        self.errorBannerView.backgroundColor = [self.theme.destructiveOnGlassColor colorWithAlphaComponent:0.12f];
+        self.errorBannerView.layer.borderWidth = 1.0f;
+        self.errorBannerView.layer.borderColor = [self.theme.destructiveOnGlassColor colorWithAlphaComponent:0.50f].CGColor;
+        self.errorBannerLabel.textColor = self.theme.destructiveOnGlassColor;
+    } else {
+        self.errorBannerView.backgroundColor = [self.theme.destructiveOnGlassColor colorWithAlphaComponent:0.09f];
+        self.errorBannerView.layer.borderWidth = 1.0f;
+        self.errorBannerView.layer.borderColor = [self.theme.destructiveOnGlassColor colorWithAlphaComponent:0.38f].CGColor;
+        self.errorBannerLabel.textColor = self.theme.destructiveOnGlassColor;
+    }
+
+    UIKeyboardAppearance kbApp = self.theme.isDark ? UIKeyboardAppearanceDark : UIKeyboardAppearanceDefault;
+    UIColor *fieldBg = self.theme.isEInk
+        ? [UIColor whiteColor]
+        : (self.theme.isDark ? [UIColor colorWithWhite:1.0f alpha:0.08f] : [UIColor colorWithWhite:0.0f alpha:0.05f]);
+    UIColor *fieldBorder = self.theme.isEInk ? [UIColor blackColor] : self.theme.hairlineColor;
+
+    UITextField *fields[2] = { self.usernameTextField, self.passwordTextField };
+    for (NSUInteger i = 0; i < 2; i++) {
+        UITextField *tf = fields[i];
+        if (!tf) continue;
+        tf.keyboardAppearance = kbApp;
+        tf.textColor = self.theme.primaryOnGlassColor;
+        tf.tintColor = self.theme.accentOnGlassColor;
+        tf.backgroundColor = fieldBg;
+        tf.layer.borderColor = fieldBorder.CGColor;
+    }
+    [self applyFieldPlaceholders];
+
+    self.rememberSwitch.onTintColor = self.theme.isEInk ? [UIColor blackColor] : self.theme.accentOnGlassColor;
+
+    UIImage *subtleHl = k93_solidButtonImage(self.theme.activePillFillColor, nil, 10.0f);
+    [self.cancelButton setTitleColor:self.theme.secondaryOnGlassColor forState:UIControlStateNormal];
+    [self.cancelButton setBackgroundImage:subtleHl forState:UIControlStateHighlighted];
+
+    UIImage *primaryBg = k93_solidButtonImage(self.theme.accentOnGlassColor, nil, 10.0f);
+    UIImage *primaryHl = k93_solidButtonImage([self.theme.accentOnGlassColor colorWithAlphaComponent:0.80f], nil, 10.0f);
+    [self.confirmButton setBackgroundImage:primaryBg forState:UIControlStateNormal];
+    [self.confirmButton setBackgroundImage:primaryHl forState:UIControlStateHighlighted];
+    [self.confirmButton setTitleColor:self.theme.onAccentButtonColor forState:UIControlStateNormal];
+}
+
+- (CGFloat)errorBannerHeightForInnerWidth:(CGFloat)innerW {
+    if (self.errorBannerText.length == 0) {
+        return 0.0f;
+    }
+    CGSize sz = [self.errorBannerLabel sizeThatFits:CGSizeMake(MAX(60.0f, innerW - 20.0f), 72.0f)];
+    return MAX(32.0f, ceilf((float)sz.height) + 14.0f);
+}
+
+- (CGRect)targetCardFrameForContainerBounds:(CGRect)bounds keyboardOverlap:(CGFloat)keyboardOverlap {
+    CGFloat w = floorf((float)MIN(self.preferredWidth, bounds.size.width - 32.0f));
+    CGFloat innerW = MAX(120.0f, w - 40.0f);
+    CGFloat h = 18.0f;
+
+    if (self.promptTitle.length > 0) {
+        CGSize sz = [self.titleLabel sizeThatFits:CGSizeMake(innerW, 56.0f)];
+        h += ceilf((float)sz.height);
+    }
+    if (self.errorBannerText.length > 0) {
+        if (self.promptTitle.length > 0) h += 8.0f;
+        h += [self errorBannerHeightForInnerWidth:innerW];
+    }
+    h += 12.0f;
+
+    if (self.showUsernameField) {
+        h += 18.0f + 44.0f + 10.0f;
+    }
+    h += 18.0f + 44.0f;
+    if (self.showRememberToggle) {
+        h += 10.0f + 38.0f;
+    }
+    h += 14.0f + 1.0f + 68.0f;
+
+    CGFloat maxH = floorf((float)MAX(220.0f, bounds.size.height - keyboardOverlap - 32.0f));
+    h = floorf((float)MIN(h, maxH));
+    CGFloat availH = MAX(h + 16.0f, bounds.size.height - keyboardOverlap);
+    CGFloat x = floorf((float)((bounds.size.width - w) * 0.5f));
+    CGFloat y = floorf((float)MAX(20.0f, (availH - h) * 0.5f));
+    return CGRectMake(x, y, w, h);
+}
+
+- (void)layoutCardContents {
+    [self layoutCredentialsContents];
+}
+
+- (void)layoutCredentialsContents {
+    if (!self.isViewLoaded) return;
+    CGRect b = self.cardContainerView.bounds;
+    CGFloat w = floorf((float)b.size.width);
+    CGFloat h = floorf((float)b.size.height);
+    if (w < 120.0f || h < 120.0f) return;
+
+    CGFloat innerW = MAX(100.0f, w - 40.0f);
+    CGFloat dividerY = MAX(80.0f, h - 69.0f);
+    CGFloat y = 16.0f;
+
+    if (self.promptTitle.length > 0) {
+        self.titleLabel.hidden = NO;
+        CGSize sz = [self.titleLabel sizeThatFits:CGSizeMake(innerW, 52.0f)];
+        CGFloat th = ceilf((float)sz.height);
+        self.titleLabel.frame = CGRectMake(20.0f, y, innerW, th);
+        y += th;
+    } else {
+        self.titleLabel.hidden = YES;
+    }
+
+    if (self.errorBannerText.length > 0) {
+        self.errorBannerView.hidden = NO;
+        if (self.promptTitle.length > 0) y += 8.0f;
+        CGFloat bh = [self errorBannerHeightForInnerWidth:innerW];
+        self.errorBannerView.frame = CGRectMake(20.0f, y, innerW, bh);
+        self.errorBannerLabel.frame = CGRectMake(10.0f, 6.0f, MAX(40.0f, innerW - 20.0f), MAX(18.0f, bh - 12.0f));
+        y += bh;
+    } else {
+        self.errorBannerView.hidden = YES;
+        self.errorBannerView.frame = CGRectZero;
+    }
+
+    CGFloat fieldCount = self.showUsernameField ? 2.0f : 1.0f;
+    CGFloat rememberH = self.showRememberToggle ? 38.0f : 0.0f;
+    CGFloat fixedLabels = fieldCount * 16.0f;
+    CGFloat idealFieldH = 44.0f;
+    CGFloat topGap = 12.0f;
+    CGFloat midGap = self.showUsernameField ? 10.0f : 0.0f;
+    CGFloat remGap = self.showRememberToggle ? 10.0f : 0.0f;
+    CGFloat bottomPad = 12.0f;
+
+    CGFloat neededBody = topGap + fixedLabels + fieldCount * idealFieldH + midGap + remGap + rememberH + bottomPad;
+    CGFloat availBody = MAX(60.0f, dividerY - y);
+
+    CGFloat fieldH = idealFieldH;
+    if (neededBody > availBody) {
+        topGap = 8.0f;
+        midGap = self.showUsernameField ? 6.0f : 0.0f;
+        remGap = self.showRememberToggle ? 6.0f : 0.0f;
+        bottomPad = 8.0f;
+        if (self.showRememberToggle) rememberH = 34.0f;
+        CGFloat remForFields = availBody - (topGap + fixedLabels + midGap + remGap + rememberH + bottomPad);
+        fieldH = MAX(32.0f, MIN(44.0f, floorf((float)(remForFields / fieldCount))));
+    }
+
+    y += topGap;
+
+    if (self.showUsernameField) {
+        self.usernameFieldLabel.hidden = NO;
+        self.usernameTextField.hidden = NO;
+        self.usernameFieldLabel.frame = CGRectMake(20.0f, y, innerW, 16.0f);
+        y += 16.0f;
+        self.usernameTextField.frame = CGRectMake(20.0f, y, innerW, fieldH);
+        y += fieldH + midGap;
+    } else {
+        self.usernameFieldLabel.hidden = YES;
+        self.usernameTextField.hidden = YES;
+    }
+
+    self.passwordFieldLabel.frame = CGRectMake(20.0f, y, innerW, 16.0f);
+    y += 16.0f;
+    CGFloat passH = MIN(fieldH, MAX(28.0f, dividerY - y - (self.showRememberToggle ? (remGap + rememberH + bottomPad) : bottomPad)));
+    self.passwordTextField.frame = CGRectMake(20.0f, y, innerW, passH);
+    y += passH;
+
+    if (self.showRememberToggle) {
+        self.rememberLabel.hidden = NO;
+        self.rememberSwitch.hidden = NO;
+        y += remGap;
+        CGSize swSz = [self.rememberSwitch sizeThatFits:CGSizeZero];
+        if (swSz.width < 40.0f) swSz = CGSizeMake(51.0f, 31.0f);
+        CGFloat rowH = MAX(rememberH, swSz.height);
+        CGFloat swX = floorf((float)(w - 20.0f - swSz.width));
+        CGFloat swY = floorf((float)(y + (rowH - swSz.height) * 0.5f));
+        self.rememberSwitch.frame = CGRectMake(swX, swY, swSz.width, swSz.height);
+        self.rememberLabel.frame = CGRectMake(20.0f, y, MAX(80.0f, swX - 28.0f), rowH);
+    } else {
+        self.rememberLabel.hidden = YES;
+        self.rememberSwitch.hidden = YES;
+    }
+
+    self.buttonDivider.frame = CGRectMake(1.0f, dividerY, w - 2.0f, 1.0f);
+
+    CGFloat pad = 16.0f;
+    CGFloat gap = 12.0f;
+    CGFloat bw = floorf((float)((w - pad * 2.0f - gap) * 0.5f));
+    self.cancelButton.frame = CGRectMake(pad, dividerY + 13.0f, bw, 44.0f);
+    self.confirmButton.frame = CGRectMake(pad + bw + gap, dividerY + 13.0f, w - pad * 2.0f - bw - gap, 44.0f);
+}
+
+- (void)handleRememberSwitchChanged:(UISwitch *)sender {
+    _rememberCredentials = sender.isOn;
+}
+
+- (void)handleBackgroundTapDismiss {
+    [self handleCancelTap:nil];
+}
+
+- (void)handleCancelTap:(id)sender {
+    (void)sender;
+    self.passwordTextField.text = @"";
+    void (^cancelBlock)(void) = [self.onCancel copy];
+    self.onCancel = nil;
+    self.onSubmit = nil;
+    [self dismissOverlayWithCompletion:^{
+        if (cancelBlock) cancelBlock();
+    }];
+}
+
+- (void)handleConfirmTap:(id)sender {
+    (void)sender;
+    NSString *username = self.showUsernameField
+        ? (self.usernameTextField.text ?: @"")
+        : (self.initialUsername ?: @"");
+    NSString *password = self.passwordTextField.text ?: @"";
+    self.passwordTextField.text = @"";
+    BOOL remember = self.showRememberToggle ? self.rememberSwitch.isOn : self.rememberCredentials;
+
+    void (^submitBlock)(NSString *, NSString *, BOOL) = [self.onSubmit copy];
+    self.onSubmit = nil;
+    self.onCancel = nil;
+    [self dismissOverlayWithCompletion:^{
+        if (submitBlock) submitBlock(username, password, remember);
+    }];
+}
+
+- (BOOL)textFieldShouldReturn:(UITextField *)textField {
+    if (textField == self.usernameTextField) {
+        [self.passwordTextField becomeFirstResponder];
     } else {
         [self handleConfirmTap:textField];
     }
@@ -2725,7 +3288,7 @@ static NSString *const kK93WheelRollerCellID = @"K93WheelRollerCell";
 
 - (void)applyTheme:(K93Theme *)theme {
     [super applyTheme:theme];
-    if (!self.isViewLoaded) return;
+    if (!self.isViewLoaded || !self.pickerView) return;
 
     self.titleLabel.textColor = self.theme.primaryOnGlassColor;
     self.messageLabel.textColor = self.theme.secondaryOnGlassColor;

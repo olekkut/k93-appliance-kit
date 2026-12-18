@@ -1,12 +1,15 @@
-# K93ApplianceKit v1.0.0 - Reusable Drop-In Makefile SDK
+# K93ApplianceKit v2.0.0 - Reusable Drop-In Makefile SDK
 # Target: Apple iPad 2 (iPad2,4, armv7, iOS 8.4.1)
 #
-# Usage in any downstream iPad 2 app (~15 lines):
+# Usage in any downstream iPad 2 app (~18 lines):
 #   K93_APP_NAME         := MyAppliance
 #   K93_APP_PKG          := org.olekkut.myappliance
 #   K93_APP_VERSION      := 1.0.0
 #   K93_KIT_DIR          := $(HOME)/work/k93-appliance-kit
 #   K93_USE_MBEDTLS      := 1
+#   K93_USE_TELEMETRY    := 1
+#   K93_USE_SECRET_STORE := 1
+#   K93_USE_DISCOVERY    := 1
 #   K93_USE_GLES2        := 0
 #   K93_USE_VIDEOTOOLBOX := 0
 #   K93_USE_AUDIO_MIDI   := 0
@@ -16,6 +19,7 @@
 #   K93_USE_MINIZ        := 1
 #   include $(K93_KIT_DIR)/make/k93kit.mk
 
+K93_KIT_VERSION      := 2.0.0
 K93_KIT_DIR          ?= $(abspath $(dir $(lastword $(MAKEFILE_LIST)))/..)
 
 # --- Toolchain & Sysroot Paths (overridable via environment; never hardcode private paths) ---
@@ -23,7 +27,8 @@ SDK                  ?= $(HOME)/k93a-private/tools/ios-sdks/iPhoneOS9.3.sdk
 DARWIN_TOOLS         ?= $(HOME)/k93a-private/tools/ios-sdks/darwin-tools/linux/iphone
 LEGACY_KIT           ?= $(HOME)/k93a-private/tools/Legacy-iOS-Kit/bin/linux/x86_64
 LDID                 ?= LD_LIBRARY_PATH=$(LEGACY_KIT)/lib $(LEGACY_KIT)/ldid
-MBEDTLS_DIR          ?= $(HOME)/k93a-private/tools/ios-libs/mbedtls
+K93_OPT_LIBS_DIR     ?= $(HOME)/k93a-private/tools/ios-libs
+MBEDTLS_DIR          ?= $(K93_OPT_LIBS_DIR)/mbedtls
 
 K93_CC               ?= clang
 K93_LD_BIN           := $(DARWIN_TOOLS)/bin/ld
@@ -58,6 +63,9 @@ endif
 # --- Opt-In Feature Flags ---
 K93_SYSROOT_MBEDTLS  := $(shell test -f "$(MBEDTLS_DIR)/lib/libmbedtls.a" && echo 1 || echo 0)
 K93_USE_MBEDTLS      ?= $(K93_SYSROOT_MBEDTLS)
+K93_USE_TELEMETRY    ?= 1
+K93_USE_SECRET_STORE ?= 1
+K93_USE_DISCOVERY    ?= 1
 K93_USE_GLES2        ?= 0
 K93_USE_VIDEOTOOLBOX ?= 0
 K93_USE_AUDIO_MIDI   ?= 0
@@ -65,6 +73,15 @@ K93_USE_VTERM        ?= 0
 K93_USE_MD4C         ?= 1
 K93_USE_YYJSON       ?= 1
 K93_USE_MINIZ        ?= 1
+
+# Optional prebuilt armv7 sysroot libraries (install via sysroot/scripts/build_optional_libs.sh)
+K93_USE_ZSTD         ?= 0
+K93_USE_WASM3        ?= 0
+K93_USE_POCKETPY     ?= 0
+K93_USE_TSF          ?= 0
+K93_USE_LIBSODIUM    ?= 0
+K93_USE_LIBSSH       ?= 0
+K93_USE_JPEG_TURBO   ?= 0
 
 # Terminal GLES view requires GLES2 context
 ifeq ($(K93_USE_VTERM),1)
@@ -82,7 +99,10 @@ K93_INCLUDES         := -I$(K93_KIT_DIR)/include \
                         -I$(K93_KIT_DIR)/third_party/md4c \
                         -I$(K93_KIT_DIR)/third_party/libvterm/include
 
-K93_FEATURE_DEFS     := -DK93_USE_GLES2=$(K93_USE_GLES2) \
+K93_FEATURE_DEFS     := -DK93_USE_TELEMETRY=$(K93_USE_TELEMETRY) \
+                        -DK93_USE_SECRET_STORE=$(K93_USE_SECRET_STORE) \
+                        -DK93_USE_DISCOVERY=$(K93_USE_DISCOVERY) \
+                        -DK93_USE_GLES2=$(K93_USE_GLES2) \
                         -DK93_USE_VIDEOTOOLBOX=$(K93_USE_VIDEOTOOLBOX) \
                         -DK93_USE_AUDIO_MIDI=$(K93_USE_AUDIO_MIDI) \
                         -DK93_USE_VTERM=$(K93_USE_VTERM) \
@@ -101,6 +121,50 @@ else
   else
     K93_MBEDTLS_LIBS :=
   endif
+endif
+
+# --- Optional Prebuilt armv7 Sysroot Library Wiring ---
+K93_OPT_SYSLIBS      :=
+
+ifeq ($(K93_USE_ZSTD),1)
+  K93_FEATURE_DEFS   += -DK93_USE_ZSTD=1
+  K93_INCLUDES       += -I$(K93_OPT_LIBS_DIR)/zstd/include
+  K93_OPT_SYSLIBS    += -L$(K93_OPT_LIBS_DIR)/zstd/lib -lzstd
+endif
+
+ifeq ($(K93_USE_WASM3),1)
+  K93_FEATURE_DEFS   += -DK93_USE_WASM3=1
+  K93_INCLUDES       += -I$(K93_OPT_LIBS_DIR)/wasm3/include
+  K93_OPT_SYSLIBS    += -L$(K93_OPT_LIBS_DIR)/wasm3/lib -lwasm3
+endif
+
+ifeq ($(K93_USE_POCKETPY),1)
+  K93_FEATURE_DEFS   += -DK93_USE_POCKETPY=1
+  K93_INCLUDES       += -I$(K93_OPT_LIBS_DIR)/pocketpy/include
+  K93_OPT_SYSLIBS    += -L$(K93_OPT_LIBS_DIR)/pocketpy/lib -lpocketpy
+endif
+
+ifeq ($(K93_USE_TSF),1)
+  K93_FEATURE_DEFS   += -DK93_USE_TSF=1
+  K93_INCLUDES       += -I$(K93_OPT_LIBS_DIR)/tinysoundfont/include
+endif
+
+ifeq ($(K93_USE_LIBSODIUM),1)
+  K93_FEATURE_DEFS   += -DK93_USE_LIBSODIUM=1
+  K93_INCLUDES       += -I$(K93_OPT_LIBS_DIR)/libsodium/include
+  K93_OPT_SYSLIBS    += -L$(K93_OPT_LIBS_DIR)/libsodium/lib -lsodium
+endif
+
+ifeq ($(K93_USE_LIBSSH),1)
+  K93_FEATURE_DEFS   += -DK93_USE_LIBSSH=1
+  K93_INCLUDES       += -I$(K93_OPT_LIBS_DIR)/libssh/include
+  K93_OPT_SYSLIBS    += -L$(K93_OPT_LIBS_DIR)/libssh/lib -lssh
+endif
+
+ifeq ($(K93_USE_JPEG_TURBO),1)
+  K93_FEATURE_DEFS   += -DK93_USE_JPEG_TURBO=1
+  K93_INCLUDES       += -I$(K93_OPT_LIBS_DIR)/libjpeg-turbo/include
+  K93_OPT_SYSLIBS    += -L$(K93_OPT_LIBS_DIR)/libjpeg-turbo/lib -lturbojpeg
 endif
 
 K93_COMMON_CFLAGS    := $(K93_TARGET_FLAGS) -Os -Wall -Wextra -Werror -fvisibility=hidden $(K93_FEATURE_DEFS)
@@ -154,7 +218,7 @@ ifeq ($(K93_NEED_AVFOUNDATION),1)
   K93_FRAMEWORKS     += -framework AVFoundation
 endif
 
-K93_LIBS             := -lobjc -lsqlite3 -lz -lm $(K93_MBEDTLS_LIBS) $(K93_EXTRA_LIBS)
+K93_LIBS             := -lobjc -lsqlite3 $(K93_OPT_SYSLIBS) $(K93_EXTRA_LIBS) $(K93_MBEDTLS_LIBS) -lz -lm
 K93_LDFLAGS          := $(K93_TARGET_FLAGS) -fuse-ld=$(K93_LD_BIN) -ObjC -Wl,-dead_strip \
                         $(K93_FRAMEWORKS) $(K93_EXTRA_FRAMEWORKS) $(K93_LIBS) $(K93_EXTRA_LDFLAGS)
 
@@ -190,7 +254,7 @@ K93_APP_C_OBJS       := $(patsubst %.c,$(K93_OBJ_DIR)/%.o,$(K93_APP_C_SRCS))
 K93_APP_OBJS         := $(K93_APP_M_OBJS) $(K93_APP_C_OBJS)
 K93_APP_INCLUDES     ?= -Isrc
 
-# Select either unified libK93ApplianceKit.a (when all optional modules enabled)
+# Select either unified libK93ApplianceKit.a (when all optional hardware modules enabled)
 # or modular static archives so -ObjC never pulls disabled frameworks into slim apps.
 ifeq ($(K93_USE_GLES2)$(K93_USE_VIDEOTOOLBOX)$(K93_USE_AUDIO_MIDI)$(K93_USE_VTERM),1111)
   K93_KIT_ARCHIVES   := $(K93_KIT_DIR)/build/libK93ApplianceKit.a \
@@ -220,7 +284,7 @@ K93_APP_FONT_LICS    := $(wildcard $(K93_RESOURCES_DIR)/fonts/*.txt)
 K93_BUNDLE_FONT_LICS := $(patsubst $(K93_RESOURCES_DIR)/fonts/%,$(K93_APP_BUNDLE)/fonts/%,$(K93_APP_FONT_LICS))
 K93_BUNDLE_PLIST     := $(K93_APP_BUNDLE)/Info.plist
 
-.PHONY: all check-sdk kit-libs app deb gates test clean
+.PHONY: all check-sdk kit-libs app deb gates test hil-verify clean
 
 all: app
 
@@ -233,27 +297,59 @@ check-sdk:
 		(echo "ERROR: Darwin ar not found at $(K93_AR_BIN)"; exit 1)
 	@test -x "$(K93_RANLIB_BIN)" || \
 		(echo "ERROR: Darwin ranlib not found at $(K93_RANLIB_BIN)"; exit 1)
+	@test -x "$(LEGACY_KIT)/ldid" || \
+		(echo "ERROR: ldid ad-hoc signer not found at $(LEGACY_KIT)/ldid"; exit 1)
 ifeq ($(K93_USE_MBEDTLS),1)
 	@test -f "$(MBEDTLS_DIR)/lib/libmbedtls.a" || \
 		(echo "ERROR: K93_USE_MBEDTLS=1 but $(MBEDTLS_DIR)/lib/libmbedtls.a not found"; exit 1)
+endif
+ifeq ($(K93_USE_ZSTD),1)
+	@test -f "$(K93_OPT_LIBS_DIR)/zstd/lib/libzstd.a" || \
+		(echo "ERROR: K93_USE_ZSTD=1 but libzstd.a not installed (run sysroot/scripts/build_optional_libs.sh zstd)"; exit 1)
+endif
+ifeq ($(K93_USE_WASM3),1)
+	@test -f "$(K93_OPT_LIBS_DIR)/wasm3/lib/libwasm3.a" || \
+		(echo "ERROR: K93_USE_WASM3=1 but libwasm3.a not installed (run sysroot/scripts/build_optional_libs.sh wasm3)"; exit 1)
+endif
+ifeq ($(K93_USE_POCKETPY),1)
+	@test -f "$(K93_OPT_LIBS_DIR)/pocketpy/lib/libpocketpy.a" || \
+		(echo "ERROR: K93_USE_POCKETPY=1 but libpocketpy.a not installed (run sysroot/scripts/build_optional_libs.sh pocketpy)"; exit 1)
+endif
+ifeq ($(K93_USE_TSF),1)
+	@test -f "$(K93_OPT_LIBS_DIR)/tinysoundfont/include/tsf.h" || \
+		(echo "ERROR: K93_USE_TSF=1 but tsf.h not installed (run sysroot/scripts/build_optional_libs.sh tinysoundfont)"; exit 1)
+endif
+ifeq ($(K93_USE_LIBSODIUM),1)
+	@test -f "$(K93_OPT_LIBS_DIR)/libsodium/lib/libsodium.a" || \
+		(echo "ERROR: K93_USE_LIBSODIUM=1 but libsodium.a not installed (run sysroot/scripts/build_optional_libs.sh libsodium)"; exit 1)
+endif
+ifeq ($(K93_USE_LIBSSH),1)
+	@test -f "$(K93_OPT_LIBS_DIR)/libssh/lib/libssh.a" || \
+		(echo "ERROR: K93_USE_LIBSSH=1 but libssh.a not installed (run sysroot/scripts/build_optional_libs.sh libssh)"; exit 1)
+endif
+ifeq ($(K93_USE_JPEG_TURBO),1)
+	@test -f "$(K93_OPT_LIBS_DIR)/libjpeg-turbo/lib/libturbojpeg.a" || \
+		(echo "ERROR: K93_USE_JPEG_TURBO=1 but libturbojpeg.a not installed (run sysroot/scripts/build_optional_libs.sh libjpeg-turbo)"; exit 1)
 endif
 
 kit-libs: check-sdk
 	@for lib in $(K93_KIT_ARCHIVES); do \
 		if [ ! -f "$$lib" ]; then \
 			echo "Building missing K93ApplianceKit static libraries in $(K93_KIT_DIR)..."; \
-			$(MAKE) -C "$(K93_KIT_DIR)" kit; \
+			$(MAKE) -C "$(K93_KIT_DIR)" K93_USE_MBEDTLS=$(K93_USE_MBEDTLS) kit; \
 			break; \
 		fi; \
 	done
 
 $(K93_OBJ_DIR)/%.o: %.m
 	@mkdir -p $(dir $@)
-	$(K93_FLOCK) $(K93_CC) $(K93_OBJC_CFLAGS) $(K93_INCLUDES) $(K93_APP_INCLUDES) $(K93_EXTRA_CFLAGS) -c -o $@ $<
+	$(K93_FLOCK) $(K93_CC) $(K93_OBJC_CFLAGS) $(K93_INCLUDES) $(K93_APP_INCLUDES) $(K93_EXTRA_CFLAGS) -MMD -MP -c -o $@ $<
 
 $(K93_OBJ_DIR)/%.o: %.c
 	@mkdir -p $(dir $@)
-	$(K93_FLOCK) $(K93_CC) $(K93_C_CFLAGS) $(K93_INCLUDES) $(K93_APP_INCLUDES) $(K93_EXTRA_CFLAGS) -c -o $@ $<
+	$(K93_FLOCK) $(K93_CC) $(K93_C_CFLAGS) $(K93_INCLUDES) $(K93_APP_INCLUDES) $(K93_EXTRA_CFLAGS) -MMD -MP -c -o $@ $<
+
+-include $(K93_APP_OBJS:.o=.d)
 
 $(K93_APP_BIN): kit-libs $(K93_APP_OBJS)
 	@test -n "$(K93_APP_OBJS)" || (echo "ERROR: No app sources found (set K93_APP_SRCS or place sources under src/)"; exit 1)
@@ -301,7 +397,7 @@ deb: app
 	fi
 	@if [ -d "$(K93_DEB_STAGE)/Applications/$(K93_APP_NAME).app/fonts" ]; then \
 		chmod 0755 "$(K93_DEB_STAGE)/Applications/$(K93_APP_NAME).app/fonts"; \
-		chmod 0644 "$(K93_DEB_STAGE)/Applications/$(K93_APP_NAME).app/fonts/"*; \
+		find "$(K93_DEB_STAGE)/Applications/$(K93_APP_NAME).app/fonts" -type f -exec chmod 0644 {} +; \
 	fi
 	@chmod 0755 $(K93_DEB_STAGE)/Applications/$(K93_APP_NAME).app/$(K93_APP_NAME)
 	$(K93_FLOCK) fakeroot dpkg-deb -Zgzip -b $(K93_DEB_STAGE) $(K93_DEB_OUT)
@@ -317,6 +413,9 @@ test:
 		echo "No tests/run_host_tests.py found; running static gates..."; \
 		$(K93_FLOCK) python3 $(K93_KIT_DIR)/scripts/k93_gates.py --repo . --binary $(K93_APP_BIN); \
 	fi
+
+hil-verify: deb
+	python3 $(K93_KIT_DIR)/scripts/hil_verify.py --app-name $(K93_APP_NAME) --deb $(K93_DEB_OUT) $(K93_HIL_ARGS)
 
 clean:
 	rm -rf $(K93_BUILD_DIR)

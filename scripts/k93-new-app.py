@@ -1,17 +1,20 @@
 #!/usr/bin/env python3
 """
-K93ApplianceKit v1.0.0 - CLI Appliance App Scaffolder
+K93ApplianceKit v2.0.0 - CLI Appliance App Scaffolder
 
 Generates a complete, warning-free (-Os -Wall -Wextra -Werror), immediately
 buildable iPad 2 (iOS 8.4.1 / armv7) .app & .deb project referencing
-make/k93kit.mk.
+make/k93kit.mk, with v2.0.0 Telemetry Flight Recorder and K93SecretStore
+opt-in support.
 
 Usage:
   python3 scripts/k93-new-app.py \
       --name K93Terminal \
       --pkg org.olekkut.k93terminal \
       --out /tmp/K93Terminal \
-      --template shell|dashboard|terminal|kiosk
+      --template shell|dashboard|terminal|kiosk \
+      [--with-telemetry|--without-telemetry] \
+      [--with-secret-store|--without-secret-store]
 """
 
 import argparse
@@ -130,21 +133,37 @@ def portable_kit_dir_expr(kit_dir: Path, for_make: bool = True) -> str:
         return resolved.as_posix()
 
 
-def validate_inputs(name: str, pkg: str) -> None:
+def validate_inputs(name: str, pkg: str, version: str = "1.0.0") -> None:
     if not re.match(r"^[A-Za-z][A-Za-z0-9_]{1,47}$", name):
         raise ValueError(
             f"Invalid --name {name!r}: must start with a letter and contain 2-48 ASCII letters/digits/underscores."
         )
-    if not re.match(r"^[a-z0-9][a-z0-9.+-]{2,95}$", pkg):
+    if not re.match(r"^[a-z0-9][a-z0-9.-]{2,95}$", pkg):
         raise ValueError(
-            f"Invalid --pkg {pkg!r}: must be a valid Debian package identifier (lowercase letters, digits, '.', '+', '-')."
+            f"Invalid --pkg {pkg!r}: must be a valid Apple CFBundleIdentifier / Debian package id (lowercase letters, digits, '.', '-')."
+        )
+    if not re.match(r"^[0-9][A-Za-z0-9.~-]{0,31}$", version):
+        raise ValueError(
+            f"Invalid --version {version!r}: must start with a digit and contain only ASCII letters, digits, '.', '~', '-' (max 32 chars)."
         )
 
 
-def make_makefile(name: str, pkg: str, version: str, template: str, kit_dir_make: str) -> str:
+def make_makefile(
+    name: str,
+    pkg: str,
+    version: str,
+    template: str,
+    kit_dir_make: str,
+    with_telemetry: bool = True,
+    with_secret_store: bool = True,
+    with_discovery: bool = False,
+) -> str:
     use_gles2 = 1 if template == "terminal" else 0
     use_vterm = 1 if template == "terminal" else 0
-    return f"""# {name} - Built with K93ApplianceKit v1.0.0 ({template} template)
+    use_tel = 1 if with_telemetry else 0
+    use_sec = 1 if with_secret_store else 0
+    use_disc = 1 if with_discovery else 0
+    return f"""# {name} - Built with K93ApplianceKit v2.0.0 ({template} template)
 # Target: Apple iPad 2 (iPad2,4, armv7, iOS 8.4.1)
 
 K93_APP_NAME         := {name}
@@ -153,6 +172,9 @@ K93_APP_VERSION      := {version}
 K93_KIT_DIR          ?= {kit_dir_make}
 
 K93_USE_MBEDTLS      := 1
+K93_USE_TELEMETRY    := {use_tel}
+K93_USE_SECRET_STORE := {use_sec}
+K93_USE_DISCOVERY    := {use_disc}
 K93_USE_GLES2        := {use_gles2}
 K93_USE_VIDEOTOOLBOX := 0
 K93_USE_AUDIO_MIDI   := 0
@@ -168,9 +190,20 @@ include $(K93_KIT_DIR)/make/k93kit.mk
 def make_main_m(name: str) -> str:
     return f"""#import <UIKit/UIKit.h>
 #import "{name}AppDelegate.h"
+#import "{name}SelfTest.h"
+#include <stdio.h>
+#include <string.h>
 
 int main(int argc, char *argv[]) {{
     @autoreleasepool {{
+        for (int i = 1; i < argc; i++) {{
+            if (strcmp(argv[i], "--self-test") == 0) {{
+                int rc = [{name}SelfTest runSelfTests];
+                fflush(stdout);
+                fflush(stderr);
+                return rc;
+            }}
+        }}
         return UIApplicationMain(argc, argv, nil, NSStringFromClass([{name}AppDelegate class]));
     }}
 }}
@@ -190,12 +223,34 @@ NS_ASSUME_NONNULL_END
 """
 
 
-def make_app_delegate_m(name: str) -> str:
+def make_app_delegate_m(name: str, version: str, template: str, with_telemetry: bool = True) -> str:
+    tel_boot = ""
+    tel_bg = ""
+    tel_term = ""
+    if with_telemetry:
+        tel_boot = f"""
+    K93TelemetryRecorder *telemetry =
+        [K93TelemetryRecorder configureSharedRecorderWithAppName:@"{name}"
+                                                      appVersion:@"{version}"
+                                                   baseDirectory:nil];
+    [telemetry installCrashAndExceptionHandlers];
+    [telemetry startObservingMemoryAndLifecycle];
+    [telemetry startSessionWithMetadata:@{{
+        @"template": @"{template}",
+        @"kit": @K93_APPLIANCE_KIT_VERSION_STRING
+    }}];
+"""
+        tel_bg = """    [[K93TelemetryRecorder sharedRecorder] flush];
+"""
+        tel_term = """
+- (void)applicationWillTerminate:(UIApplication *)application {
+    (void)application;
+    [[K93TelemetryRecorder sharedRecorder] endSessionWithReason:@"terminate" metadata:nil];
+}
+"""
     return f"""#import "{name}AppDelegate.h"
 #import "{name}RootViewController.h"
-#import "{name}SelfTest.h"
 #import <K93ApplianceKit.h>
-#include <stdlib.h>
 
 @implementation {name}AppDelegate
 
@@ -206,15 +261,7 @@ def make_app_delegate_m(name: str) -> str:
     [[K93MemoryCoordinator sharedCoordinator] startObserving];
     K93Theme *theme = [K93Theme currentTheme];
     [K93GlassAssetFactory prebakeAssetsForTheme:theme];
-
-    NSArray<NSString *> *args = [[NSProcessInfo processInfo] arguments];
-    if ([args containsObject:@"--self-test"]) {{
-        int rc = [{name}SelfTest runSelfTests];
-        fflush(stdout);
-        fflush(stderr);
-        exit(rc);
-    }}
-
+{tel_boot}
     self.window = [[UIWindow alloc] initWithFrame:[[UIScreen mainScreen] bounds]];
     self.window.backgroundColor = theme.canvasColor;
     self.window.rootViewController = [[{name}RootViewController alloc] init];
@@ -224,14 +271,20 @@ def make_app_delegate_m(name: str) -> str:
 
 - (void)applicationDidEnterBackground:(UIApplication *)application {{
     (void)application;
-    [[K93MemoryCoordinator sharedCoordinator] notifyDidEnterBackground];
-}}
+    K93MemoryCoordinator *mc = [K93MemoryCoordinator sharedCoordinator];
+    if (!mc.isObserving) {{
+        [mc notifyDidEnterBackground];
+    }}
+{tel_bg}}}
 
 - (void)applicationDidReceiveMemoryWarning:(UIApplication *)application {{
     (void)application;
-    [[K93MemoryCoordinator sharedCoordinator] handleDidReceiveMemoryWarning];
+    K93MemoryCoordinator *mc = [K93MemoryCoordinator sharedCoordinator];
+    if (!mc.isObserving) {{
+        [mc handleDidReceiveMemoryWarning];
+    }}
 }}
-
+{tel_term}
 @end
 """
 
@@ -250,7 +303,17 @@ NS_ASSUME_NONNULL_END
 """
 
 
-def make_root_vc_m_shell(name: str, version: str) -> str:
+def make_root_vc_m_shell(name: str, version: str, with_telemetry: bool = True) -> str:
+    tel_setup = ""
+    tel_tab = ""
+    if with_telemetry:
+        tel_setup = """
+    K93TelemetryInspectorViewController *telemetryVC =
+        [[K93TelemetryInspectorViewController alloc] initWithRecorder:[K93TelemetryRecorder sharedRecorder]
+                                                                theme:theme];
+    telemetryVC.topContentInset = 76.0f;
+"""
+        tel_tab = '        [K93ShellTabItem itemWithTitle:@"Telemetry" iconName:@"list" viewController:telemetryVC],\n'
     return f"""#import "{name}RootViewController.h"
 #import "{name}SelfTest.h"
 #import <K93ApplianceKit.h>
@@ -271,11 +334,12 @@ def make_root_vc_m_shell(name: str, version: str) -> str:
     self.richTextView.contentInsets = UIEdgeInsetsMake(72.0f, 20.0f, 24.0f, 20.0f);
     self.richTextView.markdownText =
         @"# {name}\\n\\n"
-        @"Built with **K93ApplianceKit v1.0.0** for Apple iPad 2 (iOS 8.4.1 / armv7).\\n\\n"
+        @"Built with **K93ApplianceKit v2.0.0** for Apple iPad 2 (iOS 8.4.1 / armv7).\\n\\n"
         @"## Appliance Guarantees\\n"
         @"- Native specular overlay sheets, clipped card frost, and CoreText Markdown\\n"
         @"- 60-FPS 9-slice specular glass shell with 32 KB VRAM budget\\n"
-        @"- Mbed TLS 3.6.8 TLS 1.3 and updatable Mozilla Root CA bundle\\n"
+        @"- Mbed TLS 3.6.8 TLS 1.3 keep-alive pool, session resumption, and STARTTLS\\n"
+        @"- Deep postmortem JSONL telemetry flight recorder & K93SecretStore encrypted vault\\n"
         @"- 3-tier Jetsam survival coordinator targeting < 25 MB RSS\\n\\n"
         @"```sh\\n"
         @"make deb\\n"
@@ -307,7 +371,7 @@ def make_root_vc_m_shell(name: str, version: str) -> str:
     K93Theme *theme = [K93Theme currentTheme];
 
     {name}OverviewViewController *overviewVC = [[{name}OverviewViewController alloc] init];
-
+{tel_setup}
     K93DiagnosticsViewController *diagVC = [[K93DiagnosticsViewController alloc] initWithTheme:theme];
     diagVC.appDisplayName = @"{name}";
     diagVC.appVersionString = @"{version}";
@@ -327,7 +391,7 @@ def make_root_vc_m_shell(name: str, version: str) -> str:
 
     NSArray<K93ShellTabItem *> *tabs = @[
         [K93ShellTabItem itemWithTitle:@"Overview" iconName:@"home" viewController:overviewVC],
-        [K93ShellTabItem itemWithTitle:@"Diagnostics" iconName:@"diagnostics" viewController:diagVC]
+{tel_tab}        [K93ShellTabItem itemWithTitle:@"Diagnostics" iconName:@"diagnostics" viewController:diagVC]
     ];
 
     self = [super initWithItems:tabs theme:theme];
@@ -379,7 +443,17 @@ def make_root_vc_m_shell(name: str, version: str) -> str:
 """
 
 
-def make_root_vc_m_dashboard(name: str, version: str) -> str:
+def make_root_vc_m_dashboard(name: str, version: str, with_telemetry: bool = True) -> str:
+    tel_setup = ""
+    tel_tab = ""
+    if with_telemetry:
+        tel_setup = """
+    K93TelemetryInspectorViewController *telemetryVC =
+        [[K93TelemetryInspectorViewController alloc] initWithRecorder:[K93TelemetryRecorder sharedRecorder]
+                                                                theme:theme];
+    telemetryVC.topContentInset = 76.0f;
+"""
+        tel_tab = '        [K93ShellTabItem itemWithTitle:@"Telemetry" iconName:@"list" viewController:telemetryVC],\n'
     return f"""#import "{name}RootViewController.h"
 #import "{name}SelfTest.h"
 #import <K93ApplianceKit.h>
@@ -521,7 +595,7 @@ def make_root_vc_m_dashboard(name: str, version: str) -> str:
     K93Theme *theme = [K93Theme currentTheme];
 
     {name}DashboardViewController *dashVC = [[{name}DashboardViewController alloc] init];
-
+{tel_setup}
     K93DiagnosticsViewController *diagVC = [[K93DiagnosticsViewController alloc] initWithTheme:theme];
     diagVC.appDisplayName = @"{name}";
     diagVC.appVersionString = @"{version}";
@@ -538,7 +612,7 @@ def make_root_vc_m_dashboard(name: str, version: str) -> str:
 
     NSArray<K93ShellTabItem *> *tabs = @[
         [K93ShellTabItem itemWithTitle:@"Dashboard" iconName:@"dashboard" viewController:dashVC],
-        [K93ShellTabItem itemWithTitle:@"Diagnostics" iconName:@"diagnostics" viewController:diagVC]
+{tel_tab}        [K93ShellTabItem itemWithTitle:@"Diagnostics" iconName:@"diagnostics" viewController:diagVC]
     ];
 
     self = [super initWithItems:tabs theme:theme];
@@ -564,7 +638,17 @@ def make_root_vc_m_dashboard(name: str, version: str) -> str:
 """
 
 
-def make_root_vc_m_terminal(name: str, version: str) -> str:
+def make_root_vc_m_terminal(name: str, version: str, with_telemetry: bool = True) -> str:
+    tel_setup = ""
+    tel_tab = ""
+    if with_telemetry:
+        tel_setup = """
+    K93TelemetryInspectorViewController *telemetryVC =
+        [[K93TelemetryInspectorViewController alloc] initWithRecorder:[K93TelemetryRecorder sharedRecorder]
+                                                                theme:theme];
+    telemetryVC.topContentInset = 76.0f;
+"""
+        tel_tab = '        [K93ShellTabItem itemWithTitle:@"Telemetry" iconName:@"list" viewController:telemetryVC],\n'
     return f"""#import "{name}RootViewController.h"
 #import "{name}SelfTest.h"
 #import <K93ApplianceKit.h>
@@ -582,12 +666,12 @@ def make_root_vc_m_terminal(name: str, version: str) -> str:
     self.view.backgroundColor = theme.canvasColor;
 
     CGRect bounds = self.view.bounds;
-    CGRect termFrame = CGRectMake(0.0f, 68.0f, bounds.size.width, MAX(120.0f, bounds.size.height - 68.0f));
+    CGFloat topInset = 76.0f;
+    CGRect termFrame = CGRectMake(0.0f, topInset, MAX(120.0f, bounds.size.width), MAX(120.0f, bounds.size.height - topInset));
     self.terminalView = [[K93GLESTerminalView alloc] initWithFrame:termFrame
                                                               rows:36
                                                               cols:100
                                                    scrollbackLines:1000];
-    self.terminalView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     self.accessoryBar = [[K93KeyboardAccessoryBar alloc] initWithPreset:K93KeyboardBarPresetTerminal theme:theme];
     self.terminalView.accessoryBar = self.accessoryBar;
 
@@ -600,7 +684,7 @@ def make_root_vc_m_terminal(name: str, version: str) -> str:
     [self.view addSubview:self.terminalView];
 
     [self.terminalView feedUTF8String:
-        @"\\x1b[1;36m{name}\\x1b[0m (K93ApplianceKit v1.0.0 GLES2 + libvterm)\\r\\n"
+        @"\\x1b[1;36m{name}\\x1b[0m (K93ApplianceKit v2.0.0 GLES2 + libvterm)\\r\\n"
         @"\\x1b[32mReady on iPad 2 (armv7 / PowerVR SGX543MP2)\\x1b[0m\\r\\n"
         @"Local echo active. Wire K93TLSStream or libssh to onUserInput.\\r\\n"
         @"$ "];
@@ -609,6 +693,16 @@ def make_root_vc_m_terminal(name: str, version: str) -> str:
                                              selector:@selector(handleThemeDidChange:)
                                                  name:K93ThemeDidChangeNotification
                                                object:nil];
+}}
+
+- (void)viewDidLayoutSubviews {{
+    [super viewDidLayoutSubviews];
+    CGRect bounds = self.view.bounds;
+    CGFloat topInset = 76.0f;
+    self.terminalView.frame = CGRectMake(0.0f,
+                                         topInset,
+                                         MAX(120.0f, bounds.size.width),
+                                         MAX(120.0f, bounds.size.height - topInset));
 }}
 
 - (void)viewDidAppear:(BOOL)animated {{
@@ -654,7 +748,7 @@ def make_root_vc_m_terminal(name: str, version: str) -> str:
     K93Theme *theme = [K93Theme currentTheme];
 
     {name}TerminalViewController *termVC = [[{name}TerminalViewController alloc] init];
-
+{tel_setup}
     K93DiagnosticsViewController *diagVC = [[K93DiagnosticsViewController alloc] initWithTheme:theme];
     diagVC.appDisplayName = @"{name}";
     diagVC.appVersionString = @"{version}";
@@ -671,7 +765,7 @@ def make_root_vc_m_terminal(name: str, version: str) -> str:
 
     NSArray<K93ShellTabItem *> *tabs = @[
         [K93ShellTabItem itemWithTitle:@"Terminal" iconName:@"terminal" viewController:termVC],
-        [K93ShellTabItem itemWithTitle:@"Diagnostics" iconName:@"diagnostics" viewController:diagVC]
+{tel_tab}        [K93ShellTabItem itemWithTitle:@"Diagnostics" iconName:@"diagnostics" viewController:diagVC]
     ];
 
     self = [super initWithItems:tabs theme:theme];
@@ -699,7 +793,17 @@ def make_root_vc_m_terminal(name: str, version: str) -> str:
 """
 
 
-def make_root_vc_m_kiosk(name: str, version: str) -> str:
+def make_root_vc_m_kiosk(name: str, version: str, with_telemetry: bool = True) -> str:
+    tel_setup = ""
+    tel_tab = ""
+    if with_telemetry:
+        tel_setup = """
+    K93TelemetryInspectorViewController *telemetryVC =
+        [[K93TelemetryInspectorViewController alloc] initWithRecorder:[K93TelemetryRecorder sharedRecorder]
+                                                                theme:theme];
+    telemetryVC.topContentInset = 76.0f;
+"""
+        tel_tab = '        [K93ShellTabItem itemWithTitle:@"Telemetry" iconName:@"list" viewController:telemetryVC],\n'
     return f"""#import "{name}RootViewController.h"
 #import "{name}SelfTest.h"
 #import <K93ApplianceKit.h>
@@ -840,7 +944,7 @@ def make_root_vc_m_kiosk(name: str, version: str) -> str:
     K93Theme *theme = [K93Theme currentTheme];
 
     {name}KioskWallViewController *wallVC = [[{name}KioskWallViewController alloc] init];
-
+{tel_setup}
     K93DiagnosticsViewController *diagVC = [[K93DiagnosticsViewController alloc] initWithTheme:theme];
     diagVC.appDisplayName = @"{name}";
     diagVC.appVersionString = @"{version}";
@@ -857,7 +961,7 @@ def make_root_vc_m_kiosk(name: str, version: str) -> str:
 
     NSArray<K93ShellTabItem *> *tabs = @[
         [K93ShellTabItem itemWithTitle:@"Kiosk" iconName:@"fullscreen" viewController:wallVC],
-        [K93ShellTabItem itemWithTitle:@"Diagnostics" iconName:@"diagnostics" viewController:diagVC]
+{tel_tab}        [K93ShellTabItem itemWithTitle:@"Diagnostics" iconName:@"diagnostics" viewController:diagVC]
     ];
 
     self = [super initWithItems:tabs theme:theme];
@@ -897,11 +1001,17 @@ NS_ASSUME_NONNULL_END
 """
 
 
-def make_selftest_m(name: str, template: str) -> str:
+def make_selftest_m(
+    name: str,
+    version: str,
+    template: str,
+    with_telemetry: bool = True,
+    with_secret_store: bool = True,
+) -> str:
     extra_check = ""
     if template == "terminal":
-        extra_check = """
-    /* 6. Terminal Core smoke check */
+        extra_check += """
+    /* Terminal Core smoke check */
     K93TerminalCore *term = k93_terminal_create(24, 80, 200);
     K93_CHECK(term != NULL, "K93TerminalCore created 24x80");
     if (term != NULL) {
@@ -913,11 +1023,62 @@ def make_selftest_m(name: str, template: str) -> str:
         k93_terminal_destroy(term);
     }
 """
+    if with_telemetry:
+        extra_check += f"""
+    /* v2.0.0 Telemetry Flight Recorder persistence & secret redaction check */
+    @autoreleasepool {{
+        NSString *telDir = [NSTemporaryDirectory() stringByAppendingPathComponent:
+                            [NSString stringWithFormat:@"k93_scaf_tel_%d", (int)getpid()]];
+        K93TelemetryRecorder *rec = [[K93TelemetryRecorder alloc] initWithAppName:@"{name}"
+                                                                       appVersion:@"{version}"
+                                                                    baseDirectory:telDir];
+        [rec startSessionWithMetadata:@{{@"mode": @"self-test"}}];
+        [rec logLevel:K93_TELEMETRY_LEVEL_INFO
+             category:K93_TELEMETRY_CAT_AUTH
+            subsystem:@"self-test"
+                event:@"auth_probe"
+              message:@"checking redaction"
+               fields:@{{@"password": @"scaf-canary-pw-99"}}];
+        [rec flush];
+        NSString *sessPath = [rec.activeSessionPath copy];
+        [rec endSessionWithReason:@"self-test-done" metadata:nil];
+        rec = nil;
+        NSString *jsonl = sessPath.length > 0
+            ? [NSString stringWithContentsOfFile:sessPath encoding:NSUTF8StringEncoding error:nil]
+            : nil;
+        K93_CHECK(jsonl.length > 0 && ![jsonl containsString:@"scaf-canary-pw-99"],
+                  "K93TelemetryRecorder JSONL persisted with secret redaction");
+        [[NSFileManager defaultManager] removeItemAtPath:telDir error:nil];
+    }}
+"""
+    if with_secret_store:
+        extra_check += """
+    /* v2.0.0 K93SecretStore encrypted vault round-trip check */
+    @autoreleasepool {
+        NSString *vaultPath = [NSTemporaryDirectory() stringByAppendingPathComponent:
+                               [NSString stringWithFormat:@"k93_scaf_vault_%d.bin", (int)getpid()]];
+        K93SecretStore *store = [[K93SecretStore alloc] initWithService:@"org.olekkut.k93.scaf.test"
+                                                            backendMode:K93SecretStoreBackendEncryptedFileOnly
+                                                       fallbackFilePath:vaultPath];
+        NSError *serr = nil;
+        BOOL saved = [store setString:@"vault-secret-42" forAccount:@"api" error:&serr];
+        NSString *loaded = [store stringForAccount:@"api" error:&serr];
+        NSData *rawVault = [NSData dataWithContentsOfFile:vaultPath];
+        NSData *plainBytes = [@"vault-secret-42" dataUsingEncoding:NSUTF8StringEncoding];
+        BOOL notPlain = (rawVault.length > 0 && [rawVault rangeOfData:plainBytes options:0 range:NSMakeRange(0, rawVault.length)].location == NSNotFound);
+        K93_CHECK(saved && [loaded isEqualToString:@"vault-secret-42"] && notPlain,
+                  "K93SecretStore AES-256-GCM encrypted vault round-trip");
+        [store deleteSecretForAccount:@"api" error:nil];
+        [[NSFileManager defaultManager] removeItemAtPath:vaultPath error:nil];
+        [[NSFileManager defaultManager] removeItemAtPath:[vaultPath stringByAppendingString:@".key"] error:nil];
+    }
+"""
     return f"""#import "{name}SelfTest.h"
 #import "{name}RootViewController.h"
 #import <K93ApplianceKit.h>
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 
 @implementation {name}SelfTest
 
@@ -1088,7 +1249,7 @@ def make_control(name: str, pkg: str, version: str, template: str) -> str:
 Name: {name}
 Version: {version}
 Architecture: iphoneos-arm
-Description: {name} iPad 2 appliance application ({template} template) built on K93ApplianceKit v1.0.0 for iOS 8.4.1 (armv7).
+Description: {name} iPad 2 appliance application ({template} template) built on K93ApplianceKit v2.0.0 for iOS 8.4.1 (armv7).
 Maintainer: olekkut <74899889+olekkut@users.noreply.github.com>
 Author: olekkut <74899889+olekkut@users.noreply.github.com>
 Section: Utilities
@@ -1146,7 +1307,7 @@ import sys
 from pathlib import Path
 
 APP_ROOT = Path(__file__).resolve().parent.parent
-KIT_DIR = Path(os.environ.get("K93_KIT_DIR", os.path.expanduser("{kit_dir_py}"))).resolve()
+KIT_DIR = Path(os.environ.get("K93_KIT_DIR", os.path.expanduser({kit_dir_py!r}))).resolve()
 
 
 def main() -> int:
@@ -1174,8 +1335,18 @@ if __name__ == "__main__":
 """
 
 
-def scaffold_app(name: str, pkg: str, out_dir: Path, template: str, kit_dir: Path, version: str) -> None:
-    validate_inputs(name, pkg)
+def scaffold_app(
+    name: str,
+    pkg: str,
+    out_dir: Path,
+    template: str,
+    kit_dir: Path,
+    version: str,
+    with_telemetry: bool = True,
+    with_secret_store: bool = True,
+    with_discovery: bool = False,
+) -> None:
+    validate_inputs(name, pkg, version)
     if template not in TEMPLATES:
         raise ValueError(f"Unknown template {template!r}; expected one of: {', '.join(TEMPLATES)}")
 
@@ -1188,25 +1359,49 @@ def scaffold_app(name: str, pkg: str, out_dir: Path, template: str, kit_dir: Pat
     kit_py = portable_kit_dir_expr(kit_dir, for_make=False)
 
     (out_dir / ".gitignore").write_text("build/\n*.o\n*.a\n*.deb\n__pycache__/\n*.pyc\n.DS_Store\n", encoding="utf-8")
-    (out_dir / "Makefile").write_text(make_makefile(name, pkg, version, template, kit_make), encoding="utf-8")
+    (out_dir / "Makefile").write_text(
+        make_makefile(
+            name,
+            pkg,
+            version,
+            template,
+            kit_make,
+            with_telemetry=with_telemetry,
+            with_secret_store=with_secret_store,
+            with_discovery=with_discovery,
+        ),
+        encoding="utf-8",
+    )
 
     (out_dir / "src/main.m").write_text(make_main_m(name), encoding="utf-8")
     (out_dir / f"src/{name}AppDelegate.h").write_text(make_app_delegate_h(name), encoding="utf-8")
-    (out_dir / f"src/{name}AppDelegate.m").write_text(make_app_delegate_m(name), encoding="utf-8")
+    (out_dir / f"src/{name}AppDelegate.m").write_text(
+        make_app_delegate_m(name, version, template, with_telemetry=with_telemetry),
+        encoding="utf-8",
+    )
     (out_dir / f"src/{name}RootViewController.h").write_text(make_root_vc_h(name), encoding="utf-8")
 
     if template == "shell":
-        root_m = make_root_vc_m_shell(name, version)
+        root_m = make_root_vc_m_shell(name, version, with_telemetry=with_telemetry)
     elif template == "dashboard":
-        root_m = make_root_vc_m_dashboard(name, version)
+        root_m = make_root_vc_m_dashboard(name, version, with_telemetry=with_telemetry)
     elif template == "terminal":
-        root_m = make_root_vc_m_terminal(name, version)
+        root_m = make_root_vc_m_terminal(name, version, with_telemetry=with_telemetry)
     else:
-        root_m = make_root_vc_m_kiosk(name, version)
+        root_m = make_root_vc_m_kiosk(name, version, with_telemetry=with_telemetry)
     (out_dir / f"src/{name}RootViewController.m").write_text(root_m, encoding="utf-8")
 
     (out_dir / f"src/{name}SelfTest.h").write_text(make_selftest_h(name), encoding="utf-8")
-    (out_dir / f"src/{name}SelfTest.m").write_text(make_selftest_m(name, template), encoding="utf-8")
+    (out_dir / f"src/{name}SelfTest.m").write_text(
+        make_selftest_m(
+            name,
+            version,
+            template,
+            with_telemetry=with_telemetry,
+            with_secret_store=with_secret_store,
+        ),
+        encoding="utf-8",
+    )
 
     (out_dir / "resources/Info.plist").write_text(make_info_plist(name, pkg, version), encoding="utf-8")
     render_app_icon(76, out_dir / "resources/Icon-76.png", template)
@@ -1235,11 +1430,27 @@ def main() -> int:
     parser.add_argument("--template", choices=TEMPLATES, default="shell", help="Starter template (default: shell)")
     parser.add_argument("--version", default="1.0.0", help="App version string (default: 1.0.0)")
     parser.add_argument("--kit-dir", default=str(default_kit), help="Path to K93ApplianceKit root")
+    parser.add_argument("--with-telemetry", dest="with_telemetry", action="store_true", default=True, help="Wire K93TelemetryRecorder & Telemetry Inspector tab (default: enabled)")
+    parser.add_argument("--without-telemetry", dest="with_telemetry", action="store_false", help="Disable K93TelemetryRecorder scaffolding")
+    parser.add_argument("--with-secret-store", dest="with_secret_store", action="store_true", default=True, help="Wire K93SecretStore encrypted vault opt-in & self-test (default: enabled)")
+    parser.add_argument("--without-secret-store", dest="with_secret_store", action="store_false", help="Disable K93SecretStore scaffolding")
+    parser.add_argument("--with-discovery", dest="with_discovery", action="store_true", default=False, help="Enable K93_USE_DISCOVERY=1 in generated Makefile")
+    parser.add_argument("--without-discovery", dest="with_discovery", action="store_false", help="Disable K93_USE_DISCOVERY in generated Makefile")
     args = parser.parse_args()
 
     out_dir = Path(args.out).resolve()
     kit_dir = Path(args.kit_dir).resolve()
-    scaffold_app(args.name, args.pkg, out_dir, args.template, kit_dir, args.version)
+    scaffold_app(
+        args.name,
+        args.pkg,
+        out_dir,
+        args.template,
+        kit_dir,
+        args.version,
+        with_telemetry=args.with_telemetry,
+        with_secret_store=args.with_secret_store,
+        with_discovery=args.with_discovery,
+    )
 
     print(f"Scaffolded {args.name} ({args.pkg} v{args.version}, template={args.template}) -> {out_dir}")
     print(f"Next steps:\n  cd {out_dir}\n  make deb\n  make test")

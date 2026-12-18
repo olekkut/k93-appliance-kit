@@ -122,6 +122,12 @@ static inline K93GridSpan K93GridSpanMake(NSInteger col,
 @property (nonatomic, assign) NSInteger rows;    /* default 8 */
 @property (nonatomic, assign) CGFloat cellGap;   /* default 12.0 */
 @property (nonatomic, assign) UIEdgeInsets gridInsets;
+@property (nonatomic, assign) UIEdgeInsets portraitGridInsets;
+@property (nonatomic, assign) BOOL hasPortraitGridInsets;
+@property (nonatomic, assign) CGFloat topContentInset; /* default 0.0; guarantees safe top clearance */
+@property (nonatomic, assign) BOOL automaticallyAdjustsForShellChrome; /* default YES */
+@property (nonatomic, assign, readonly) UIEdgeInsets effectiveGridInsets;
+@property (nonatomic, assign, readonly) BOOL isPortraitLayout;
 @property (nonatomic, strong) K93Theme *theme;
 @property (nonatomic, strong, readonly) UIScrollView *scrollView;
 @property (nonatomic, copy, readonly) NSArray<UIView *> *tileViews;

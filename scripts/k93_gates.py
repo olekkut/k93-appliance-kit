@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """
-K93ApplianceKit v1.0.0 - Reusable 10-Gate Static, ABI, Binary, Anti-Slop & Privacy Verifier
+K93ApplianceKit v2.0.0 - Reusable 10-Gate Static, ABI, Binary, Anti-Slop & Privacy Verifier
 
 Usable on K93ApplianceKit itself AND on every downstream iPad 2 app scaffolded by
 scripts/k93-new-app.py.
 
 Gates enforced:
-  1. Zero UIAlertController
+  1. Zero UIAlertController / UIPickerView
   2. Zero UIVisualEffectView / UIWebView / WKWebView
   3. Zero kCGImageSourceSubsampleFactor & unchecked [UIImage imageWithData:] (+ iOS 9+ traps)
   4. Zero CoreAnimation offscreen FBO drop shadows & scroll-surface cornerRadius+masksToBounds
@@ -17,6 +17,8 @@ Gates enforced:
   9. 32-bit armv7 Mach-O Binary Verification (otool / nm / strings / lipo when --binary exists)
  10. third_party/ LICENSE & MANIFEST.md SHA-256 Integrity
 """
+
+from __future__ import annotations
 
 import argparse
 import getpass
@@ -34,7 +36,8 @@ BUILD_LOCK = "/tmp/k93-kit-build.lock"
 CODE_EXTS = {".h", ".c", ".m", ".mm"}
 TEXT_SCAN_EXTS = {
     ".h", ".c", ".m", ".mm", ".py", ".sh", ".mk", ".md", ".txt",
-    ".plist", ".json", ".yml", ".yaml", ".in", "",
+    ".plist", ".json", ".yml", ".yaml", ".in", ".env", ".pem",
+    ".key", ".conf", ".cmake", ".xml", ".cfg", "",
 }
 SKIP_DIRS = {".git", "build", "__pycache__", ".venv", "venv"}
 
@@ -304,7 +307,7 @@ def extract_string_literals_with_lines(text: str) -> list[tuple[int, str]]:
     return results
 
 
-def iter_code_files(repo_root: Path, roots=("src", "demo")) -> list[Path]:
+def iter_code_files(repo_root: Path, roots=("src", "include", "demo")) -> list[Path]:
     files: list[Path] = []
     for rel in roots:
         base = repo_root / rel
@@ -374,6 +377,7 @@ def gate_3_image_ios8_safety(repo_root: Path) -> tuple[bool, str, list[str]]:
         r"monospacedDigitSystemFontOfSize|leadingAnchor|trailingAnchor|"
         r"topAnchor|bottomAnchor|widthAnchor|heightAnchor|centerXAnchor|centerYAnchor|"
         r"layoutMarginsGuide|readableContentGuide|discoverabilityTitle|"
+        r"loadViewIfNeeded|viewIfLoaded|"
         r"lowPowerModeEnabled|CMSampleBufferCreateReady|"
         r"getentropy|os_unfair_lock|clock_gettime)\b"
     )
@@ -556,9 +560,17 @@ def gate_7_privacy(repo_root: Path) -> tuple[bool, str, list[str]]:
         ("-----BEGIN EC " + "PRIVATE KEY-----", "private EC key"),
         ("sk-" + "ant-", "API secret token"),
         ("sk-" + "proj-", "API secret token"),
+        ("sk-" + "live-", "API secret token"),
         ("ghp" + "_", "GitHub personal access token"),
+        ("gho" + "_", "GitHub OAuth token"),
+        ("ghu" + "_", "GitHub user-to-server token"),
+        ("ghs" + "_", "GitHub server-to-server token"),
+        ("ghr" + "_", "GitHub refresh token"),
         ("github_" + "pat_", "GitHub PAT"),
     ])
+    sensitive_lower = [(n.lower(), d) for n, d in sensitive_literals]
+    generic_home_re = re.compile(r"(?:/home/|/Users/)([A-Za-z0-9._\-]{2,32})/")
+    safe_home_users = {"user", "ubuntu", "runner", "mobile", "root", "dev", "ci", "example", "alice", "bob", "youruser"}
 
     files_scanned = 0
     for root, dirs, filenames in os.walk(repo_root):
@@ -588,10 +600,19 @@ def gate_7_privacy(repo_root: Path) -> tuple[bool, str, list[str]]:
             text = raw.decode("utf-8", errors="replace")
             rel = p.relative_to(repo_root)
             for lineno, line in enumerate(text.splitlines(), 1):
-                for needle, desc in sensitive_literals:
-                    if needle in line:
+                line_low = line.lower()
+                matched = False
+                for needle_low, desc in sensitive_lower:
+                    if needle_low in line_low:
                         violations.append(f"{rel}:{lineno}: {desc} detected")
+                        matched = True
                         break
+                if not matched:
+                    for hm in generic_home_re.finditer(line):
+                        uname = hm.group(1).lower()
+                        if uname not in safe_home_users and not uname.startswith("<"):
+                            violations.append(f"{rel}:{lineno}: hardcoded home directory path detected")
+                            break
 
     return (
         len(violations) == 0,
@@ -625,7 +646,10 @@ def gate_8_pure_c99_boundary(repo_root: Path, kit_dir: Path | None, skip_compile
     )
     accel_hdr_re = re.compile(r"^\s*#\s*include\s*[<\"](?:Accelerate)[/>.\"]", re.IGNORECASE)
     objc_kw_re = re.compile(r"^\s*@(?:interface|implementation|protocol|property|class)\b")
-    apple_if_re = re.compile(r"^\s*#\s*(?:ifdef\s+__APPLE__|if\b[^\n]*defined\s*\(\s*__APPLE__\s*\))")
+    apple_if_re = re.compile(r"^\s*#\s*(?:ifdef\s+__APPLE__|if\b(?![^\n]*!\s*defined\s*\(\s*__APPLE__\s*\))[^\n]*defined\s*\(\s*__APPLE__\s*\))")
+    neg_apple_if_re = re.compile(r"^\s*#\s*(?:ifndef\s+__APPLE__|if\b[^\n]*!\s*defined\s*\(\s*__APPLE__\s*\))")
+    elif_apple_re = re.compile(r"^\s*#\s*elif\b(?![^\n]*!\s*defined\s*\(\s*__APPLE__\s*\))[^\n]*defined\s*\(\s*__APPLE__\s*\)")
+    elif_re = re.compile(r"^\s*#\s*elif\b")
     any_if_re = re.compile(r"^\s*#\s*(?:if|ifdef|ifndef)\b")
     endif_re = re.compile(r"^\s*#\s*endif\b")
     else_re = re.compile(r"^\s*#\s*else\b")
@@ -638,20 +662,32 @@ def gate_8_pure_c99_boundary(repo_root: Path, kit_dir: Path | None, skip_compile
             paths_to_check.append(h_path)
         for path in paths_to_check:
             rel = path.relative_to(repo_root)
-            apple_stack: list[bool] = []
-            for lineno, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+            code = strip_c_comments_preserve_lines(path.read_text(encoding="utf-8", errors="replace"))
+            # 3-state preprocessor stack: "apple", "neg_apple", or "other"
+            # prevents unrelated `#ifdef FOO ... #else` from flipping into Apple-guarded state.
+            if_stack: list[str] = []
+            for lineno, line in enumerate(code.splitlines(), 1):
                 if apple_if_re.search(line):
-                    apple_stack.append(True)
+                    if_stack.append("apple")
+                elif neg_apple_if_re.search(line):
+                    if_stack.append("neg_apple")
                 elif any_if_re.search(line):
-                    apple_stack.append(False)
-                elif else_re.search(line) and apple_stack:
-                    apple_stack[-1] = not apple_stack[-1]
-                elif endif_re.search(line) and apple_stack:
-                    apple_stack.pop()
+                    if_stack.append("other")
+                elif elif_apple_re.search(line) and if_stack:
+                    if_stack[-1] = "apple"
+                elif elif_re.search(line) and if_stack:
+                    if_stack[-1] = "other"
+                elif else_re.search(line) and if_stack:
+                    if if_stack[-1] == "apple":
+                        if_stack[-1] = "neg_apple"
+                    elif if_stack[-1] == "neg_apple":
+                        if_stack[-1] = "apple"
+                elif endif_re.search(line) and if_stack:
+                    if_stack.pop()
 
                 if apple_hdr_re.search(line):
                     violations.append(f"{rel}:{lineno}: forbidden Apple/ObjC include: {line.strip()[:120]}")
-                elif accel_hdr_re.search(line) and not any(apple_stack):
+                elif accel_hdr_re.search(line) and "apple" not in if_stack:
                     violations.append(f"{rel}:{lineno}: Accelerate include outside #ifdef __APPLE__ guard")
                 elif objc_kw_re.search(line):
                     violations.append(f"{rel}:{lineno}: forbidden Objective-C directive: {line.strip()[:120]}")
@@ -703,8 +739,15 @@ def gate_8_pure_c99_boundary(repo_root: Path, kit_dir: Path | None, skip_compile
                 (shim_dir / "sqlite3.h").write_text(SQLITE3_SHIM_H, encoding="utf-8")
                 inc_flags.extend(["-I", str(shim_dir)])
 
+        # Also verify umbrella header compiles cleanly in pure C99 mode when present
+        umbrella_c: Path | None = None
+        if is_kit_repo and (repo_root / "include/K93ApplianceKit.h").is_file():
+            umbrella_c = tmp_dir / "k93_umbrella_c99_check.c"
+            umbrella_c.write_text('#include "K93ApplianceKit.h"\nint k93_umbrella_c99_ok(void) { return K93_APPLIANCE_KIT_VERSION_MAJOR; }\n', encoding="utf-8")
+
         for comp_name, comp_bin in (("clang", clang_bin), ("gcc", gcc_bin)):
-            for c_path in c_files:
+            targets = list(c_files) + ([umbrella_c] if umbrella_c else [])
+            for c_path in targets:
                 out_obj = tmp_dir / f"{comp_name}_{c_path.parent.name}_{c_path.stem}.o"
                 cmd = _flock_prefix() + [
                     comp_bin,
@@ -718,8 +761,9 @@ def gate_8_pure_c99_boundary(repo_root: Path, kit_dir: Path | None, skip_compile
                 res = subprocess.run(cmd, text=True, capture_output=True, timeout=60)
                 if res.returncode != 0:
                     err_lines = (res.stderr or res.stdout).strip().splitlines()[:8]
+                    label = "include/K93ApplianceKit.h" if c_path == umbrella_c else str(c_path.relative_to(repo_root))
                     violations.append(
-                        f"{c_path.relative_to(repo_root)} failed host {comp_name} -std=c99 -Wall -Wextra -Werror:\n    "
+                        f"{label} failed host {comp_name} -std=c99 -Wall -Wextra -Werror:\n    "
                         + "\n    ".join(err_lines)
                     )
     finally:
@@ -789,11 +833,13 @@ def gate_9_binary_macho(binary_path: Path | None, require_binary: bool) -> tuple
 
     # 3. Linked frameworks check (zero WebKit, zero libstdc++)
     res_L = subprocess.run([str(otool_bin), "-L", str(binary_path)], text=True, capture_output=True, env=env)
+    if res_L.returncode != 0:
+        violations.append(f"otool -L failed (rc={res_L.returncode}): {res_L.stderr.strip()[:120]}")
     for bad_fw in ("WebKit.framework", "libstdc++"):
         if bad_fw in res_L.stdout:
             violations.append(f"Forbidden dynamic library linked: {bad_fw}")
 
-    # 4. nm symbol table check
+    # 4. nm symbol table check (UIKit/WebKit bans + iOS 9/10+ undefined runtime ABI traps)
     forbidden_syms = (
         "UIAlertController",
         "UIPickerView",
@@ -803,19 +849,49 @@ def gate_9_binary_macho(binary_path: Path | None, require_binary: bool) -> tuple
         "WKWebView",
         "kCGImageSourceSubsampleFactor",
         "UIStackView",
+        "NSLayoutAnchor",
+        "CMSampleBufferCreateReady",
     )
     res_nm = subprocess.run([str(nm_bin), str(binary_path)], text=True, capture_output=True, env=env)
+    if res_nm.returncode != 0:
+        violations.append(f"nm failed (rc={res_nm.returncode}): {res_nm.stderr.strip()[:120]}")
     nm_text = res_nm.stdout
     for sym in forbidden_syms:
         if sym in nm_text:
             violations.append(f"Forbidden symbol in Mach-O nm table: {sym}")
 
+    res_nmu = subprocess.run([str(nm_bin), "-u", str(binary_path)], text=True, capture_output=True, env=env)
+    if res_nmu.returncode != 0:
+        violations.append(f"nm -u failed (rc={res_nmu.returncode}): {res_nmu.stderr.strip()[:120]}")
+    else:
+        undef_syms = {line.strip() for line in res_nmu.stdout.splitlines() if line.strip()}
+        for abi_sym in (
+            "_getentropy",
+            "_clock_gettime",
+            "_os_unfair_lock_lock",
+            "_os_unfair_lock_unlock",
+            "_timespec_get",
+        ):
+            if abi_sym in undef_syms:
+                violations.append(f"Forbidden iOS 10+ undefined runtime symbol in Mach-O (nm -u): {abi_sym}")
+
     # 5. strings binary scan
     res_str = subprocess.run([str(strings_bin), "-", str(binary_path)], text=True, capture_output=True, env=env)
     if res_str.returncode != 0:
         res_str = subprocess.run([str(strings_bin), str(binary_path)], text=True, capture_output=True, env=env)
+    if res_str.returncode != 0:
+        violations.append(f"strings failed (rc={res_str.returncode}): {res_str.stderr.strip()[:120]}")
     str_lines = set(res_str.stdout.splitlines())
-    for sym in ("UIAlertController", "UIPickerView", "UIVisualEffectView", "UIWebView", "WKWebView", "kCGImageSourceSubsampleFactor"):
+    for sym in (
+        "UIAlertController",
+        "UIPickerView",
+        "UIVisualEffectView",
+        "UIWebView",
+        "WKWebView",
+        "kCGImageSourceSubsampleFactor",
+        "discoverabilityTitle",
+        "loadViewIfNeeded",
+    ):
         matches = [s for s in str_lines if sym in s]
         if matches:
             violations.append(f"Forbidden string in Mach-O binary ({sym}): {matches[0][:80]!r}")
@@ -861,6 +937,7 @@ def gate_10_third_party_manifest(repo_root: Path, kit_dir: Path | None) -> tuple
     if len(hash_entries) < 4:
         violations.append(f"third_party/MANIFEST.md has too few verified SHA-256 entries ({len(hash_entries)})")
     else:
+        manifested_rel = {rel_file for _, rel_file in hash_entries}
         for expected_hex, rel_file in hash_entries:
             fpath = tp_dir / rel_file
             if not fpath.is_file():
@@ -871,6 +948,11 @@ def gate_10_third_party_manifest(repo_root: Path, kit_dir: Path | None) -> tuple
                 violations.append(
                     f"SHA-256 mismatch for third_party/{rel_file}: expected {expected_hex[:16]}..., got {actual_hex[:16]}..."
                 )
+        for p in sorted(tp_dir.rglob("*")):
+            if p.is_file() and p.suffix.lower() in (".c", ".h"):
+                rel_p = p.relative_to(tp_dir).as_posix()
+                if rel_p not in manifested_rel:
+                    violations.append(f"Unmanifested third_party source file: third_party/{rel_p}")
 
     return (
         len(violations) == 0,
