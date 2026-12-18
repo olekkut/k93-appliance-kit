@@ -25,7 +25,7 @@ jobs:
         compiler: [clang, gcc]
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Install host C99 toolchain and SQLite headers
         run: |
@@ -65,7 +65,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Install clang, gcc, and SQLite headers
         run: |
@@ -90,7 +90,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Python, Shell & Plist syntax verification
         run: |
@@ -112,8 +112,8 @@ jobs:
 
       - name: Verify optional sysroot build recipes (dry-run)
         run: |
-          ./sysroot/scripts/build_optional_libs.sh --list
-          ./sysroot/scripts/build_optional_libs.sh --dry-run \
+          bash sysroot/scripts/build_optional_libs.sh --list
+          bash sysroot/scripts/build_optional_libs.sh --dry-run \
             zstd wasm3 tinysoundfont pocketpy libsodium libssh libcurl libjpeg-turbo picoc
 
       - name: Smoke-test all scaffolder templates + static/privacy gates
